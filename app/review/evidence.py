@@ -49,6 +49,17 @@ def embedder():
     return LocalEmbedder(Path(os.environ.get("DEBATEBOT_EMBEDDING_CACHE", str(ROOT / ".data/models"))), offline=True)
 
 
+QUESTION_CONTEXT_CHARS = 300
+
+
+def _with_question(sources, index):
+    """Answer text prefixed with the closest earlier interviewer turn, for embedding only."""
+    for previous in reversed(sources[:index]):
+        if previous.speaker == "Interviewer":
+            return previous.text[:QUESTION_CONTEXT_CHARS] + "\n" + sources[index].text
+    return sources[index].text
+
+
 def retrieve(payload, sources, encoder=None):
     """A new in-memory collection per invocation: no other account's vectors."""
     from qdrant_client import QdrantClient, models
@@ -57,9 +68,12 @@ def retrieve(payload, sources, encoder=None):
         encoder = encoder or embedder()
         # Only candidate answers are searched. Questions and resume context are
         # attached below, so embedding/indexing them would do unnecessary work.
+        # Each answer is embedded together with the interviewer question before it,
+        # so a terse or keyword-free answer still matches its topic. Only the
+        # vector uses the question; the stored source text stays the answer alone.
         documents = [
-            Document(page_content=source.text, metadata=source.model_dump(exclude={"text"}))
-            for source in sources
+            Document(page_content=_with_question(sources, index), metadata=source.model_dump(exclude={"text"}))
+            for index, source in enumerate(sources)
             if source.kind == "transcript" and source.speaker == "Candidate"
         ]
         vectors = encoder.passages([d.page_content for d in documents])
