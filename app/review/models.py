@@ -108,6 +108,16 @@ def settle_resolution(result, reviews):
     statuses = [{f["criterion_id"]: f["status"] for f in review["findings"]} for review in reviews]
     changed = []
     for finding in result.findings:
+        # Two reviewers who agree outrank the judge: the judge reconciles disagreement, it does not
+        # overrule agreement. Their own finding (already quote-checked) replaces the judge's.
+        given = {review[finding.criterion_id] for review in statuses if finding.criterion_id in review}
+        if len(reviews) >= 2 and len(given) == 1 and finding.status not in given:
+            agreed = max((f for review in reviews for f in review["findings"] if f["criterion_id"] == finding.criterion_id),
+                         key=lambda f: len(f["evidence"]))
+            changed.append({"criterion_id": finding.criterion_id, "from": finding.status, "to": agreed["status"],
+                            "reason": "judge overruled two agreeing reviewers"})
+            finding.status, finding.explanation = agreed["status"], agreed["explanation"]
+            finding.evidence = [Citation(**c) for c in agreed["evidence"]]
         unanimous = all(review[finding.criterion_id] == finding.status for review in statuses)
         wanted = "agreed" if unanimous else ("proposed_resolution" if finding.resolution == "agreed" else finding.resolution)
         if wanted != finding.resolution:
