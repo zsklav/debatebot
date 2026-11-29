@@ -2,6 +2,7 @@
 
 import os
 import asyncio
+from pathlib import Path
 import logging
 from contextlib import asynccontextmanager
 from contextlib import suppress
@@ -9,12 +10,12 @@ from contextlib import suppress
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from groq import Groq
 
 from app.auth import build_auth
-from app.core.paths import FRONTEND, ROOT
+from app.core.paths import ROOT
 from app.notebook.routes import build_router as notebook_router
 from app.integrations.google_oauth import CallbackLogFilter, GoogleOAuth
 from app.integrations.meet_import import MeetImports
@@ -23,7 +24,7 @@ from app.review.routes import build_router as review_router
 from app.storage import SessionConflict, StorageUnavailable, repository_from_env
 
 
-def create_app(*, repository=None, client=None, load_environment=True, start_workers=True):
+def create_app(*, repository=None, client=None, load_environment=True, start_workers=True, web_dir=None):
     """Build isolated application state; imports alone do not connect to storage."""
     if load_environment:
         load_dotenv(ROOT / ".env")
@@ -64,7 +65,6 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
     app.include_router(review_router(repository, require_user))
     app.include_router(notebook_router(repository, require_user, client))
     app.include_router(google_router(repository, require_user, google, imports))
-    app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, error):
@@ -102,26 +102,29 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
     def home():
         return RedirectResponse("/review")
 
-    # The React app (web/) is built into web/dist. Without a build, the older page still works.
-    web = ROOT / "web" / "dist"
-    if (web / "index.html").is_file():
+    # The React interface (web/) is built by Vite into web/dist; FastAPI only serves those files.
+    web = Path(web_dir) if web_dir else ROOT / "web" / "dist"
+    if (web / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=web / "assets"), name="web-assets")
 
-        @app.get("/logo.svg", include_in_schema=False)
-        def logo():
-            return FileResponse(web / "logo.svg")
+    def page():
+        if (web / "index.html").is_file():
+            return FileResponse(web / "index.html")
+        return PlainTextResponse("Interface not built. Run: cd web, npm ci, npm run build", status_code=503)
+
+    @app.get("/logo.svg", include_in_schema=False)
+    def logo():
+        if not (web / "logo.svg").is_file():
+            return PlainTextResponse("Not found", status_code=404)
+        return FileResponse(web / "logo.svg")
 
     @app.get("/review", include_in_schema=False)
     def review_workspace():
-        if (web / "index.html").is_file():
-            return FileResponse(web / "index.html")
-        return FileResponse(FRONTEND / "post-review.html")
+        return page()
 
     @app.get("/notebook", include_in_schema=False)
     def interview_notebook():
-        if (web / "index.html").is_file():
-            return FileResponse(web / "index.html")
-        return FileResponse(FRONTEND / "notebook.html")
+        return page()
 
     @app.get("/api/health")
     def health():

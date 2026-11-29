@@ -90,7 +90,7 @@ been tested with a Google account.
 
 ## Run locally
 
-Python 3.12 or 3.13 and Node 22 for frontend tests. Run commands from the repository
+Python 3.12 or 3.13, and Node 22 to build the interface. Run commands from the repository
 root. Do not open the HTML files directly.
 
 ```powershell
@@ -121,6 +121,15 @@ Download the local BGE embedding model once. It makes no LLM request:
 ```powershell
 .\.venv\Scripts\python.exe -m app.review.embedding download
 ```
+
+Build the interface once (and again after changing files in `web/`):
+
+```powershell
+cd web; npm ci; npm run build; cd ..
+```
+
+For live reloading while editing the interface, run `npm run dev` in `web/` and open
+`http://127.0.0.1:5173/review`; it forwards `/api` calls to the server on port 8000.
 
 Then start the server:
 
@@ -176,11 +185,11 @@ app/                 Python application
   integrations/      Google OAuth, native Meet reads and durable import jobs
   auth.py            Accounts and cookie sessions
   storage.py         Memory/PostgreSQL repositories and migration CLI
-frontend/            Local HTML, CSS and JavaScript; no CDN or build step
+web/                 React + TypeScript interface (Vite, Tailwind); built into web/dist
 tools/               CLI, evaluation and development commands
 eval/                Review evaluation cases, labels and design notes
 migrations/          Ordered PostgreSQL migrations
-tests/               Python and frontend regression contracts
+tests/               Python regression contracts (interface tests live in web/src)
 docs/                Architecture, implementation plans and learning notes
 requirements/        Core, retrieval and storage dependency groups
 ```
@@ -196,14 +205,14 @@ $env:RUN_POSTGRES_TESTS='1'
 $env:RUN_LOCAL_EMBEDDING_SMOKE='0'
 $env:HF_HUB_OFFLINE='1'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-node --test tests/test_ui.cjs
+cd web; npm ci; npm test; npm run build; cd ..
 .\.venv\Scripts\python.exe -m pip check
 ```
 
 PostgreSQL integration needs `DEBATEBOT_TEST_DATABASE_URL`, or the development
 `DATABASE_URL` in `.env`. The optional cached-embedding smoke is separate from
 mocked model tests. Ordinary tests do not make live LLM requests. GitHub Actions
-runs Python 3.12/3.13 with PostgreSQL and the frontend contracts.
+runs Python 3.12/3.13 with PostgreSQL, and builds and tests the interface.
 
 ## Development tools
 
