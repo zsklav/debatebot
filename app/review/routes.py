@@ -77,10 +77,10 @@ def build_router(repository, require_user):
         try:
             models = [r.public() for r in configuration()]
             limit = daily_limit()
-            return {"configured":True, "models":models, "max_model_requests":3,
+            return {"configured":True, "models":models, "max_model_requests":4,
                     "daily_limit":limit, "daily_remaining":budget.remaining(limit)}
         except ReviewConfigurationError as error:
-            return {"configured":False, "models":[], "detail":str(error), "max_model_requests":3}
+            return {"configured":False, "models":[], "detail":str(error), "max_model_requests":4}
 
     @routes.post("/prepare")
     def prepare_review(payload: ReviewInput, owner=Depends(require_user)):
@@ -116,7 +116,10 @@ def build_router(repository, require_user):
             # Only new live runs spend the budget; cached repeats and the sample are free.
             if not scripted and not budget.take(limit):
                 raise HTTPException(429, "Today's live review limit for this deployment is used up. Try the sample, or come back tomorrow.")
-            adapters = [demo.ScriptedAdapter(role) for role in ("a", "b", "judge")] if scripted else [ModelAdapter(s) for s in specs]
+            # Fourth adapter: the judge's model writes follow-up questions, with its own
+            # one-request budget. It is called only when a skill needs verification.
+            adapters = ([demo.ScriptedAdapter(role) for role in ("a", "b", "judge", "followup")] if scripted
+                        else [ModelAdapter(s) for s in specs] + [ModelAdapter(specs[2])])
             try:
                 report = evaluate(payload, adapters, demo=scripted)
             except (OSError, RuntimeError, ValueError, ImportError):

@@ -22,6 +22,15 @@ class ScriptedAdapter:
     def invoke(self, messages):
         sources = json.loads(messages[-1]["content"])["sources"]
         answer = next(s for s in sources if "I added Redis caching" in s["text"])
+        if self.role == "followup":
+            limitation = next(s for s in sources if "I have not implemented" in s["text"])
+            return json.dumps({"questions": [
+                {"criterion_id": "caching", "source_id": answer["id"], "quote": "60-second TTL",
+                 "question": "Why did you pick 60 seconds for the TTL, and what would go wrong with a much longer one?"},
+                {"criterion_id": "caching", "source_id": limitation["id"], "quote": "I have not implemented invalidation beyond TTL",
+                 "question": "If a product price changes, how long can users see the old price, and how would you fix that?"},
+                {"criterion_id": "caching", "source_id": limitation["id"], "quote": "tested concurrent updates",
+                 "question": "Two writes hit the same product at once. Walk me through what your cache would store."}]})
         limitation = next(s for s in sources if "I have not implemented" in s["text"])
         status = "demonstrated" if self.role == "a" else "needs_verification"
         caching = {"criterion_id":"caching", "status":status,
@@ -33,7 +42,9 @@ class ScriptedAdapter:
                         "explanation":"The supplied excerpts do not demonstrate transaction handling; this does not establish a lack of ability.", "evidence":[]}
         output = {"findings":[caching, transactions]}
         if self.role == "judge":
-            caching["resolution"], transactions["resolution"] = "proposed_resolution", "agreed"
+            # Deliberate scripted mistake: the reviewers disagree on caching, yet the judge says
+            # "agreed". The sample shows code correcting it to proposed_resolution.
+            caching["resolution"], transactions["resolution"] = "agreed", "agreed"
             output["summary"] = "SYNTHETIC DEMO: A basic caching example is present. Advanced cache invalidation needs verification, and transactions were not assessed in these excerpts. Human review is required."
         return json.dumps(output)
 

@@ -22,7 +22,23 @@ export interface Correction {
   criterion_id: string; ai_status: Status | null; human_status: Status; reason: string; by: string; at: string;
 }
 
+export interface FollowUp { criterion_id: string; question: string; source_id: string; quote: string }
+
+export interface Ranked { id: string; score: number }
+
+export interface Trace {
+  steps: { node: string; label: string; status: "ok" | "failed" | "skipped"; ms?: number | null; reason?: string }[];
+  retrieval: {
+    criteria?: { criterion_id: string; query: string; dense: Ranked[]; words: Ranked[]; fused: string[]; kept: string[] }[];
+    added_context?: string[]; indexed?: number; embedding_model?: string; method?: string;
+  };
+  quote_checks: { who: string; passed: boolean; quotes: number; detail: string }[];
+  judge_adjustments: { criterion_id: string; from: string; to: string }[];
+}
+
 export interface Report {
+  follow_ups?: FollowUp[] | null;
+  trace?: Trace;
   status: "complete" | "partial"; demo: boolean; criteria: Criterion[]; sources: Source[];
   reviews: { reviewer_id: string; findings: Finding[] }[];
   final: { summary: string; findings: Finding[] } | null;

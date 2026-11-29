@@ -36,6 +36,8 @@ export default function ReviewPage() {
 
   useEffect(() => {
     api<ReviewSettings>("/api/reviews/configuration").then(setSettings).catch(e => setMessage(e.message));
+    const saved = new URLSearchParams(window.location.search).get("report");
+    if (saved) return void run(async () => show(await api<ReportData>(`/api/reviews/${encodeURIComponent(saved)}`), "Saved report opened. No model call."));
     const id = new URLSearchParams(window.location.search).get("notebook");
     if (id) run(async () => {
       const n = await api<{ id: string; document: { title: string; transcript: string } }>(`/api/notebooks/${encodeURIComponent(id)}`);
@@ -155,7 +157,7 @@ export default function ReviewPage() {
               <button className="btn-primary ml-auto" disabled={!canRun}
                       onClick={() => run(async () => show(await api<ReportData>("/api/reviews/run", "POST",
                         { ...payload, consent_to_external_processing: true, evidence_confirmed: true })),
-                        "Two reviewers and a judge are reading the evidence. Up to 3 model calls.")}>
+                        "Two reviewers and a judge are reading the evidence. Up to 4 model calls.")}>
                 <Play size={15} /> Run review
               </button>
             </div>

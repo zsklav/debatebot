@@ -354,3 +354,48 @@ class HybridSearchTests(unittest.TestCase):
         from app.review.evidence import fuse
         self.assertEqual(fuse([['x', 'y', 'z'], ['z', 'w']])[:2], ['z', 'x'])
         self.assertEqual(fuse([['x', 'y'], []]), ['x', 'y'])
+
+
+class FollowUpAndTraceTests(unittest.TestCase):
+    def run_sample(self, roles=("a", "b", "judge", "followup"), followup=None):
+        adapters = [demo.ScriptedAdapter(role) for role in roles]
+        if followup is not None:
+            adapters[3].invoke = lambda messages: followup
+        return evaluate(demo.payload(), adapters, encoder=Encoder(), seed=1, demo=True)
+
+    def test_follow_up_branch_runs_only_for_skills_that_need_verification(self):
+        report = self.run_sample()
+        self.assertEqual({q['criterion_id'] for q in report['follow_ups']}, {'caching'})
+        self.assertEqual([s['status'] for s in report['trace']['steps']], ['ok'] * 5)
+        self.assertEqual(report['trace']['judge_adjustments'], [{'criterion_id': 'caching', 'from': 'agreed', 'to': 'proposed_resolution'}])
+        without = self.run_sample(roles=("a", "b", "judge"))
+        self.assertIsNone(without['follow_ups'])
+        self.assertEqual(without['trace']['steps'][-1]['status'], 'skipped')
+
+    def test_invented_follow_up_quote_is_dropped_but_report_stays_complete(self):
+        bad = json.dumps({"questions": [{"criterion_id": "caching", "source_id": "transcript-002",
+                                         "quote": "I wrote a distributed cache", "question": "Tell me more about the distributed cache."}]})
+        report = self.run_sample(followup=bad)
+        self.assertEqual(report['status'], 'complete')
+        self.assertEqual(report['follow_ups'], [])
+        self.assertEqual(report['trace']['steps'][-1]['status'], 'failed')
+        self.assertFalse(report['trace']['quote_checks'][-1]['passed'])
+
+    def test_follow_up_cannot_target_settled_skill_or_quote_interviewer(self):
+        from app.review.models import FollowUpOutput, validate_followups
+        sources = {s.id: s for s in prepare(demo.payload())}
+        def output(**item):
+            return FollowUpOutput.model_validate({"questions": [{"criterion_id": "caching", "source_id": "transcript-002",
+                                                                 "quote": "60-second TTL", "question": "Why sixty seconds for the TTL?", **item}]})
+        validate_followups(output(), {"caching"}, sources)
+        with self.assertRaises(ValueError):
+            validate_followups(output(criterion_id="transactions"), {"caching"}, sources)
+        with self.assertRaises(ValueError):
+            validate_followups(output(source_id="transcript-001", quote="Describe"), {"caching"}, sources)
+
+    def test_trace_shows_both_rankers_and_added_context(self):
+        retrieval = self.run_sample()['trace']['retrieval']
+        caching = next(c for c in retrieval['criteria'] if c['criterion_id'] == 'caching')
+        self.assertTrue(caching['dense'] and caching['words'])
+        self.assertLessEqual(len(caching['kept']), 3)
+        self.assertIn('resume-001', retrieval['added_context'])
