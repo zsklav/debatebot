@@ -4,10 +4,12 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from threading import Lock
+from queue import Queue
+from threading import Lock, Thread
 from typing import Literal
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.cache import AnalysisCache
@@ -104,7 +106,7 @@ def build_router(repository, require_user):
         except ValueError as error:
             raise HTTPException(422, str(error))
 
-    def execute(payload, owner, scripted, script=demo.ScriptedAdapter):
+    def execute(payload, owner, scripted, script=demo.ScriptedAdapter, on_event=None):
         if payload.notebook_id:
             notebook = repository.get_notebook(payload.notebook_id, owner_id=owner)
             if notebook is None:
@@ -135,7 +137,7 @@ def build_router(repository, require_user):
             adapters = ([script(role) for role in ("a", "b", "judge", "followup")] if scripted
                         else [ModelAdapter(s) for s in specs] + [ModelAdapter(specs[2])])
             try:
-                report = evaluate(payload, adapters, demo=scripted)
+                report = evaluate(payload, adapters, demo=scripted, on_event=on_event)
             except (OSError, RuntimeError, ValueError, ImportError):
                 raise HTTPException(503, "Local review retrieval is unavailable. Install retrieval dependencies and cache the embedding model first.")
             run_id = str(uuid4())
@@ -171,19 +173,55 @@ def build_router(repository, require_user):
             raise HTTPException(422, str(error))
         return {"resume": text, "claims": claims.extract_claims(text), "max_claims": claims.MAX_CLAIMS}
 
-    @routes.post("/claims/check")
-    def check_claims(body: ClaimRequest, owner=Depends(require_user)):
+    def claim_input(body):
         try:
             payload = claims.claim_payload(body.transcript, body.resume, body.claims,
                                            consent_to_external_processing=body.consent_to_external_processing,
                                            evidence_confirmed=True)
         except ValueError as error:
             raise HTTPException(422, str(error).splitlines()[0][:200])
-        return execute(payload, owner, False)
+        if not payload.consent_to_external_processing:
+            raise HTTPException(400, "Confirm sending the transcript to the configured model services")
+        return payload
+
+    def stream(work):
+        """NDJSON progress: one {"type":"step"} line per graph step as it happens, then the result.
+
+        The review runs in a worker thread; this generator forwards its events as they
+        arrive. Errors become an {"type":"error"} line, because the 200 status is already sent.
+        """
+        events = Queue()
+        def target():
+            try:
+                events.put({"type": "result", "report": work(lambda event: events.put({"type": "step", **event}))})
+            except HTTPException as error:
+                events.put({"type": "error", "status": error.status_code, "detail": error.detail})
+            except Exception:
+                events.put({"type": "error", "status": 500, "detail": "The review failed. Try again."})
+            finally:
+                events.put(None)
+        Thread(target=target, daemon=True).start()
+        def lines():
+            while (item := events.get()) is not None:
+                yield json.dumps(item) + "\n"
+        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
+
+    @routes.post("/claims/check")
+    def check_claims(body: ClaimRequest, owner=Depends(require_user)):
+        return execute(claim_input(body), owner, False)
+
+    @routes.post("/claims/check/stream")
+    def check_claims_stream(body: ClaimRequest, owner=Depends(require_user)):
+        payload = claim_input(body)  # Bad input fails with a normal status before streaming starts.
+        return stream(lambda on_event: execute(payload, owner, False, on_event=on_event))
 
     @routes.post("/claims/demo")
     def claims_sample(owner=Depends(require_user)):
         return execute(demo.claim_payload(), owner, True, script=demo.ClaimScriptAdapter)
+
+    @routes.post("/claims/demo/stream")
+    def claims_sample_stream(owner=Depends(require_user)):
+        return stream(lambda on_event: execute(demo.claim_payload(), owner, True, script=demo.ClaimScriptAdapter, on_event=on_event))
 
     @routes.get("/claims/sample")
     def claims_sample_files(owner=Depends(require_user)):

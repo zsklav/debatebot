@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, CircleCheck, CircleDashed, CircleHelp, FileText, FlaskConical, Loader2, MessageCircleQuestion, Quote, Trash2, Upload } from "lucide-react";
-import { api } from "../api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ArrowLeft, ArrowRight, Check, ChevronDown, CircleCheck, CircleDashed, CircleHelp, FileText, FlaskConical,
+  Loader2, MessageCircleQuestion, Quote, RotateCcw, Trash2, Upload,
+} from "lucide-react";
+import { api, stream } from "../api";
 import type { Finding, Report, ReviewSettings, Status } from "../types";
 import Pipeline from "../review/HowItWorked";
 
@@ -9,9 +12,20 @@ const LOOK: Record<Status, { text: string; className: string; Icon: typeof Circl
   needs_verification: { text: "Needs proof", className: "text-warn", Icon: CircleHelp },
   not_assessed: { text: "Not discussed", className: "text-off", Icon: CircleDashed },
 };
+const STAGES = ["Resume", "Claims", "Interview", "Analysis", "Results"];
+// Graph nodes in app/review/council.py, in order, with the name shown while they run.
+const NODES: [string, string][] = [["ingest", "Reading the interview"], ["retrieve", "Searching for evidence"],
+  ["reviewers", "Two reviewers assessing"], ["adjudicate", "Judge reconciling"], ["follow_up", "Writing follow-up questions"]];
+const PACE_MS = 450; // Fast steps still stay on screen long enough to read.
 
+type Step = "resume" | "parsing" | "claims" | "interview" | "analysis" | "results";
 type Loaded = { name: string; text: string };
+type NodeState = "waiting" | "running" | "done" | "skipped";
+type Event = { type: "step"; step: string; state: "start" | "end"; ms?: number }
+  | { type: "result"; report: Report } | { type: "error"; detail: string };
 
+const stage = (step: Step) => ({ resume: 0, parsing: 0, claims: 1, interview: 2, analysis: 3, results: 4 })[step];
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const toBase64 = (file: File) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
@@ -21,153 +35,258 @@ const toBase64 = (file: File) => new Promise<string>((resolve, reject) => {
 const textToBase64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
 export default function ClaimsPage() {
+  const [step, setStep] = useState<Step>("resume");
   const [resume, setResume] = useState<Loaded | null>(null);
-  const [transcript, setTranscript] = useState<Loaded | null>(null);
   const [claims, setClaims] = useState<string[]>([]);
   const [picked, setPicked] = useState<string[]>([]);
+  const [transcript, setTranscript] = useState<Loaded | null>(null);
+  const [sample, setSample] = useState(false);
   const [settings, setSettings] = useState<ReviewSettings | null>(null);
   const [consent, setConsent] = useState(false);
+  const [nodes, setNodes] = useState<Record<string, { state: NodeState; ms?: number }>>({});
   const [report, setReport] = useState<Report | null>(null);
-  const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const queue = useRef<Event[]>([]);
 
   useEffect(() => {
     api<ReviewSettings>("/api/reviews/configuration").then(setSettings).catch(() => {});
     const saved = new URLSearchParams(window.location.search).get("report");
-    if (saved) run("Opening report", async () => setReport(await api<Report>(`/api/reviews/${encodeURIComponent(saved)}`)));
+    if (saved) api<Report>(`/api/reviews/${encodeURIComponent(saved)}`).then(r => { setReport(r); setStep("results"); }).catch(e => setError(e.message));
   }, []);
 
-  async function run(label: string, step: () => Promise<void>) {
-    if (busy) return;
-    setBusy(label); setError("");
-    try { await step(); } catch (e) { setError((e as Error).message); } finally { setBusy(""); }
-  }
+  // Show stream events one at a time, at a readable pace.
+  useEffect(() => {
+    if (step !== "analysis") return;
+    const timer = setInterval(() => {
+      const event = queue.current.shift();
+      if (!event) return;
+      if (event.type === "step") {
+        setNodes(n => ({ ...n, [event.step]: { state: event.state === "start" ? "running" : "done", ms: event.ms } }));
+      } else if (event.type === "error") {
+        setError(event.detail); setStep("interview");
+      } else {
+        setNodes(n => Object.fromEntries(NODES.map(([key]) => [key, n[key]?.state === "done" ? n[key] : { state: "skipped" }])));
+        setTimeout(() => { setReport(event.report); setStep("results"); }, PACE_MS);
+      }
+    }, PACE_MS);
+    return () => clearInterval(timer);
+  }, [step]);
 
   async function readResume(name: string, base64: string) {
-    const data = await api<{ resume: string; claims: string[]; max_claims: number }>("/api/reviews/claims/extract", "POST",
-      { filename: name, content_base64: base64 });
-    if (!data.claims.length) throw new Error("No claims found. Use resume lines that start with a verb, like “Built…”.");
-    setResume({ name, text: data.resume }); setClaims(data.claims); setPicked(data.claims.slice(0, data.max_claims)); setReport(null);
+    setError(""); setStep("parsing");
+    try {
+      const [data] = await Promise.all([
+        api<{ resume: string; claims: string[]; max_claims: number }>("/api/reviews/claims/extract", "POST", { filename: name, content_base64: base64 }),
+        wait(1100)]);
+      if (!data.claims.length) throw new Error("No claims found. Claims are resume lines that start with a verb, like “Built…”.");
+      setResume({ name, text: data.resume }); setClaims(data.claims); setPicked(data.claims.slice(0, data.max_claims));
+      setStep("claims");
+    } catch (e) {
+      setError((e as Error).message); setStep("resume");
+    }
   }
 
-  const uploadResume = (file: File) => run("Reading resume", async () => readResume(file.name, await toBase64(file)));
-  const uploadTranscript = (file: File) => run("Reading transcript", async () => {
-    if (!/\.(txt|md)$/i.test(file.name) || file.size > 240_000) throw new Error("Use a .txt transcript under 240 KB");
-    setTranscript({ name: file.name, text: await file.text() }); setReport(null);
-  });
-
-  const sample = () => run("Running sample", async () => {
-    const files = await api<{ resume: string; transcript: string }>("/api/reviews/claims/sample");
+  async function startSample() {
+    const files = await api<{ resume: string; transcript: string }>("/api/reviews/claims/sample").catch(e => { setError(e.message); return null; });
+    if (!files) return;
+    setSample(true); setTranscript({ name: "interview_transcript.txt", text: files.transcript });
     await readResume("asha_rao_resume.txt", textToBase64(files.resume));
-    setTranscript({ name: "interview_transcript.txt", text: files.transcript });
-    setReport(await api<Report>("/api/reviews/claims/demo", "POST"));
-  });
+  }
 
-  const check = () => run("Checking claims", async () => {
-    setReport(await api<Report>("/api/reviews/claims/check", "POST", {
-      transcript: transcript!.text, resume: resume!.text, claims: picked, consent_to_external_processing: true }));
-  });
+  function analyse() {
+    setError(""); setNodes({}); queue.current = []; setStep("analysis");
+    const path = sample ? "/api/reviews/claims/demo/stream" : "/api/reviews/claims/check/stream";
+    const body = sample ? {} : { transcript: transcript!.text, resume: resume!.text, claims: picked, consent_to_external_processing: consent };
+    stream<Event>(path, body, event => queue.current.push(event))
+      .catch(e => queue.current.push({ type: "error", detail: (e as Error).message }));
+  }
 
-  const remove = () => {
+  function restart() {
+    setStep("resume"); setResume(null); setClaims([]); setPicked([]); setTranscript(null); setSample(false);
+    setConsent(false); setReport(null); setError(""); window.history.replaceState(null, "", "/check");
+  }
+
+  const remove = async () => {
     if (!report?.run_id || !window.confirm("Delete this report?")) return;
-    run("Deleting", async () => { await api(`/api/reviews/${encodeURIComponent(report.run_id!)}`, "DELETE"); setReport(null); });
+    await api(`/api/reviews/${encodeURIComponent(report.run_id)}`, "DELETE").catch(e => setError(e.message));
+    restart();
   };
 
   const live = !!settings?.configured;
-  const ready = !!resume && !!transcript && picked.length > 0;
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-8 py-10">
-      <div className="mb-8 flex items-center gap-3">
-        <h1 className="mr-auto text-2xl font-semibold tracking-tight">Resume claim check</h1>
-        <button className="btn-ghost" disabled={!!busy} onClick={sample}><FlaskConical size={15} /> Try sample</button>
-      </div>
+    <div className="mx-auto w-full max-w-5xl px-8 py-10">
+      <Stepper current={stage(step)} />
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <Drop label="Resume" hint="PDF or TXT" accept=".pdf,.txt,.md" loaded={resume} onFile={uploadResume} />
-        <Drop label="Interview transcript" hint="TXT with Interviewer: / Candidate:" accept=".txt,.md" loaded={transcript} onFile={uploadTranscript} />
-      </div>
-
-      {claims.length > 0 && (
-        <div className="mt-6">
-          <p className="label">Claims to check ({picked.length}/5)</p>
-          <div className="flex flex-wrap gap-2">
-            {claims.map(claim => {
-              const on = picked.includes(claim);
-              return (
-                <button key={claim} onClick={() => setPicked(p => on ? p.filter(c => c !== claim) : p.length < 5 ? [...p, claim] : p)}
-                        className={`rounded-full border px-3 py-1.5 text-left text-sm ${on ? "border-accent/60 bg-accent/10" : "border-line text-muted"}`}>
-                  {claim}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      <div className="mt-6 flex flex-wrap items-center gap-4">
-        {live && (
-          <label className="flex items-center gap-2 text-sm text-muted">
-            <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> Send to AI models
-          </label>
+      <div className={step === "results" ? "mt-10" : "card mx-auto mt-10 max-w-2xl p-8"}>
+        {step === "resume" && (
+          <Screen title="Upload a resume">
+            <Drop accept=".pdf,.txt,.md" hint="PDF or TXT" onFile={async f => readResume(f.name, await toBase64(f))} />
+            <button className="btn-ghost mx-auto mt-5 flex" onClick={startSample}><FlaskConical size={15} /> Use sample files</button>
+          </Screen>
         )}
-        {!live && settings && <span className="text-sm text-muted">Live check off · use the sample</span>}
-        <button className="btn-primary ml-auto px-5" disabled={!ready || !live || !consent || !!busy} onClick={check}>Check claims</button>
+
+        {step === "parsing" && (
+          <Screen title="Reading resume">
+            <Progress items={[["Extracting text", "done"], ["Finding claims", "running"]]} />
+          </Screen>
+        )}
+
+        {step === "claims" && (
+          <Screen title={`${claims.length} claims found`} file={resume?.name}>
+            <div className="space-y-2">
+              {claims.map(claim => {
+                const on = picked.includes(claim);
+                return (
+                  <button key={claim} onClick={() => setPicked(p => on ? p.filter(c => c !== claim) : p.length < 5 ? [...p, claim] : p)}
+                          className={`flex w-full items-start gap-3 rounded-md border px-4 py-3 text-left text-sm ${on ? "border-accent/50 bg-accent/5" : "border-line text-muted"}`}>
+                    <span className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded border ${on ? "border-accent bg-accent text-page" : "border-line"}`}>
+                      {on && <Check size={11} strokeWidth={3} />}
+                    </span>
+                    {claim}
+                  </button>
+                );
+              })}
+            </div>
+            <Nav back={restart} next={() => setStep("interview")} disabled={!picked.length} label={`Check ${picked.length} claim${picked.length === 1 ? "" : "s"}`} />
+          </Screen>
+        )}
+
+        {step === "interview" && (
+          <Screen title="Upload the interview transcript">
+            {transcript
+              ? <FileRow name={transcript.name} onClear={sample ? undefined : () => setTranscript(null)} />
+              : <Drop accept=".txt,.md" hint="TXT with Interviewer: and Candidate: lines"
+                      onFile={async f => {
+                        if (!/\.(txt|md)$/i.test(f.name) || f.size > 240_000) return setError("Use a .txt transcript under 240 KB");
+                        setError(""); setTranscript({ name: f.name, text: await f.text() });
+                      }} />}
+            {!sample && (live
+              ? <label className="mt-5 flex items-center gap-2 text-sm text-muted">
+                  <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> Send to AI models
+                </label>
+              : settings && <p className="mt-5 text-sm text-muted">Live analysis is off on this server. Use the sample files.</p>)}
+            <Nav back={() => setStep("claims")} next={analyse} label="Analyze"
+                 disabled={!transcript || (!sample && (!live || !consent))} />
+          </Screen>
+        )}
+
+        {step === "analysis" && (
+          <Screen title="Analyzing">
+            <Progress items={NODES.map(([key, label]) => [label, nodes[key]?.state ?? "waiting", nodes[key]?.ms])} />
+          </Screen>
+        )}
+
+        {step === "results" && report && <Results report={report} onDelete={remove} onRestart={restart} />}
+
+        {error && <p role="alert" className="mt-5 text-center text-sm text-warn">{error}</p>}
       </div>
-
-      {(busy || error) && (
-        <p role="status" className={`mt-4 flex items-center gap-2 text-sm ${error ? "text-warn" : "text-muted"}`}>
-          {busy && <Loader2 size={15} className="animate-spin" />} {error || `${busy}…`}
-        </p>
-      )}
-
-      {report && <Results report={report} onDelete={remove} />}
     </div>
   );
 }
 
-function Drop({ label, hint, accept, loaded, onFile }: {
-  label: string; hint: string; accept: string; loaded: Loaded | null; onFile: (file: File) => void;
-}) {
+function Stepper({ current }: { current: number }) {
+  return (
+    <ol className="mx-auto flex max-w-2xl items-center">
+      {STAGES.map((name, i) => (
+        <li key={name} className="flex flex-1 items-center last:flex-none">
+          <span className="flex flex-col items-center gap-1.5">
+            <span className={`grid h-7 w-7 place-items-center rounded-full text-xs font-medium ${
+              i < current ? "bg-accent text-page" : i === current ? "border-2 border-accent text-accent" : "border border-line text-muted"}`}>
+              {i < current ? <Check size={13} strokeWidth={3} /> : i + 1}
+            </span>
+            <span className={`text-xs ${i <= current ? "text-ink" : "text-muted"}`}>{name}</span>
+          </span>
+          {i < STAGES.length - 1 && <span className={`mx-2 mb-5 h-px flex-1 ${i < current ? "bg-accent" : "bg-line"}`} />}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Screen({ title, file, children }: { title: string; file?: string; children: ReactNode }) {
+  return (
+    <div>
+      <h2 className="text-xl font-semibold">{title}</h2>
+      {file && <p className="mt-1 text-sm text-muted">{file}</p>}
+      <div className="mt-6">{children}</div>
+    </div>
+  );
+}
+
+function Drop({ accept, hint, onFile }: { accept: string; hint: string; onFile: (file: File) => void }) {
   const [over, setOver] = useState(false);
   return (
     <label onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
            onDrop={e => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) onFile(f); }}
-           className={`card flex cursor-pointer items-center gap-4 border-dashed p-6 transition-colors ${over ? "border-accent" : "hover:border-muted/50"}`}>
-      <span className={`grid h-11 w-11 place-items-center rounded-lg ${loaded ? "bg-good/10 text-good" : "bg-raised text-accent"}`}>
-        {loaded ? <FileText size={20} /> : <Upload size={20} />}
-      </span>
-      <span className="min-w-0">
-        <span className="block text-sm font-medium">{label}</span>
-        <span className="block truncate text-xs text-muted">{loaded ? loaded.name : hint}</span>
-      </span>
+           className={`flex cursor-pointer flex-col items-center gap-3 rounded-lg border-2 border-dashed px-6 py-12 transition-colors ${over ? "border-accent bg-accent/5" : "border-line hover:border-muted/60"}`}>
+      <span className="grid h-12 w-12 place-items-center rounded-full bg-raised text-accent"><Upload size={20} /></span>
+      <span className="text-sm font-medium">Drop a file or click to browse</span>
+      <span className="text-xs text-muted">{hint}</span>
       <input type="file" accept={accept} className="hidden" onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onFile(f); }} />
     </label>
   );
 }
 
-function Results({ report, onDelete }: { report: Report; onDelete: () => void }) {
+function FileRow({ name, onClear }: { name: string; onClear?: () => void }) {
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-line px-4 py-3">
+      <span className="grid h-9 w-9 place-items-center rounded-md bg-good/10 text-good"><FileText size={17} /></span>
+      <span className="mr-auto text-sm">{name}</span>
+      {onClear && <button onClick={onClear} className="text-xs text-muted hover:text-ink">Replace</button>}
+    </div>
+  );
+}
+
+function Progress({ items }: { items: [string, NodeState, number?][] }) {
+  return (
+    <ul className="space-y-3">
+      {items.map(([label, state, ms]) => (
+        <li key={label} className={`flex items-center gap-3 text-sm ${state === "waiting" || state === "skipped" ? "text-muted" : ""}`}>
+          <span className="grid h-5 w-5 place-items-center">
+            {state === "running" ? <Loader2 size={17} className="animate-spin text-accent" />
+              : state === "done" ? <CircleCheck size={17} className="text-good" />
+              : <CircleDashed size={17} className="opacity-50" />}
+          </span>
+          <span className={state === "skipped" ? "line-through" : ""}>{label}</span>
+          {state === "done" && ms !== undefined && <span className="ml-auto text-xs text-muted">{ms} ms</span>}
+          {state === "skipped" && <span className="ml-auto text-xs text-muted">not needed</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Nav({ back, next, label, disabled }: { back: () => void; next: () => void; label: string; disabled: boolean }) {
+  return (
+    <div className="mt-8 flex items-center">
+      <button onClick={back} className="flex items-center gap-1.5 text-sm text-muted hover:text-ink"><ArrowLeft size={15} /> Back</button>
+      <button onClick={next} disabled={disabled} className="btn-primary ml-auto px-5">{label} <ArrowRight size={15} /></button>
+    </div>
+  );
+}
+
+function Results({ report, onDelete, onRestart }: { report: Report; onDelete: () => void; onRestart: () => void }) {
   const findings = report.final?.findings ?? [];
   const count = (s: Status) => findings.filter(f => f.status === s).length;
   const claimText = Object.fromEntries(report.criteria.map(c => [c.id, c.description]));
   return (
-    <section className="mt-10 space-y-4">
+    <section className="space-y-4">
       <div className="flex flex-wrap items-center gap-5">
-        <h2 className="text-lg font-semibold">Results</h2>
         {(["demonstrated", "needs_verification", "not_assessed"] as Status[]).map(s => {
           const { text, className, Icon } = LOOK[s];
           return <span key={s} className={`flex items-center gap-1.5 text-sm ${className}`}><Icon size={15} /> {count(s)} {text}</span>;
         })}
         {report.demo && <span className="rounded-full bg-raised px-2.5 py-1 text-xs text-muted">Sample</span>}
-        {report.run_id && <button onClick={onDelete} title="Delete report" className="ml-auto text-muted hover:text-ink"><Trash2 size={16} /></button>}
+        <span className="ml-auto flex items-center gap-4">
+          {report.run_id && <button onClick={onDelete} title="Delete report" className="text-muted hover:text-ink"><Trash2 size={16} /></button>}
+          <button onClick={onRestart} className="btn-ghost"><RotateCcw size={15} /> New check</button>
+        </span>
       </div>
-
       {report.status !== "complete" && <p className="text-sm text-warn">Partial result. A model step failed.</p>}
-
       <div className="card divide-y divide-line">
         {findings.map(f => <Row key={f.criterion_id} finding={f} claim={claimText[f.criterion_id]} report={report} />)}
       </div>
-
       <details className="card group p-4">
         <summary className="flex cursor-pointer list-none items-center gap-2 text-sm text-muted">
           <ChevronDown size={15} className="-rotate-90 transition-transform group-open:rotate-0" /> Pipeline

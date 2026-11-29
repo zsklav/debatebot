@@ -59,7 +59,8 @@ class State(TypedDict):
     history: list
 
 
-def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
+def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event=None):
+    """Run the review graph. on_event, if given, is called as each graph step starts and ends."""
     started = time.monotonic()
     order = [0, 1]
     seed = seed if seed is not None else random.SystemRandom().randrange(2**32)
@@ -73,13 +74,22 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
     quote_checks = []  # One row per model output: did its quotes pass the code check?
     follow_up_enabled = len(adapters) > 3  # A fourth adapter means follow-up questions are allowed.
 
+    def emit(event):
+        if on_event:
+            try:
+                on_event(event)
+            except Exception:
+                pass  # A closed progress stream must never break the review itself.
+
     def timed(name, node):
         def run(state):
             begun = time.monotonic()
+            emit({"step": name, "state": "start"})
             try:
                 return node(state)
             finally:
                 timings[name] = round((time.monotonic() - begun) * 1000)
+                emit({"step": name, "state": "end", "ms": timings[name]})
         return run
 
     def check(who, output=None, error=None):
