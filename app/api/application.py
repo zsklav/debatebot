@@ -102,8 +102,19 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
     def home():
         return RedirectResponse("/review")
 
+    # The React app (web/) is built into web/dist. Without a build, the older page still works.
+    web = ROOT / "web" / "dist"
+    if (web / "index.html").is_file():
+        app.mount("/assets", StaticFiles(directory=web / "assets"), name="web-assets")
+
+        @app.get("/logo.svg", include_in_schema=False)
+        def logo():
+            return FileResponse(web / "logo.svg")
+
     @app.get("/review", include_in_schema=False)
     def review_workspace():
+        if (web / "index.html").is_file():
+            return FileResponse(web / "index.html")
         return FileResponse(FRONTEND / "post-review.html")
 
     @app.get("/notebook", include_in_schema=False)

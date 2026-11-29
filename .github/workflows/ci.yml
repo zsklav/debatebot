@@ -79,3 +79,9 @@ jobs:
           node --check frontend/meet-automation.js
       - name: Test rendering, authentication and request contracts
         run: node --test tests/test_ui.cjs
+      - name: Test and build the React interface
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
