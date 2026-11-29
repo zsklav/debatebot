@@ -26,6 +26,10 @@ const NODES: [string, string][] = [["ingest", "Reading the interview"], ["retrie
 const PACE_MS = 450; // Fast steps still stay on screen long enough to read.
 
 type Step = "resume" | "parsing" | "claims" | "code" | "scanning" | "interview" | "analysis" | "results";
+type SavedCheck = {
+  id: string; candidate: string; created_at: string; demo: boolean;
+  interview: { backed: number; total: number }; code: { found: number; total: number } | null;
+};
 type CodeMatch = { claim: string; status: "in_code" | "partial" | "readme_only" | "not_found"; file?: string; line_number?: number; line?: string };
 type CodeResult = {
   repos: { name: string; fork: boolean; language?: string | null; files_scanned: number }[];
@@ -66,11 +70,20 @@ export default function ClaimsPage() {
   const [links, setLinks] = useState<string[]>([]);
   const [code, setCode] = useState<CodeResult | null>(null);
   const [withCode, setWithCode] = useState(false); // GitHub check is opt-in.
+  const [candidate, setCandidate] = useState("");
+  const [checkId, setCheckId] = useState<string | null>(null);
+  const [history, setHistory] = useState<SavedCheck[]>([]);
+  const [retention, setRetention] = useState(30);
+  const loadHistory = () => api<{ checks: SavedCheck[]; retention_days: number }>("/api/reviews/claims/history")
+    .then(d => { setHistory(d.checks); setRetention(d.retention_days); }).catch(() => {});
   const queue = useRef<Event[]>([]);
   const stages = stagesFor(withCode);
 
   useEffect(() => {
     api<ReviewSettings>("/api/reviews/configuration").then(setSettings).catch(() => {});
+    loadHistory();
+    const savedCheck = new URLSearchParams(window.location.search).get("check");
+    if (savedCheck) { void openCheck(savedCheck); return; }
     const saved = new URLSearchParams(window.location.search).get("report");
     if (saved) api<Report>(`/api/reviews/${encodeURIComponent(saved)}`).then(r => { setReport(r); setStep("results"); }).catch(e => setError(e.message));
   }, []);
@@ -87,7 +100,7 @@ export default function ClaimsPage() {
         setError(event.detail); setStep("interview");
       } else {
         setNodes(n => Object.fromEntries(NODES.map(([key]) => [key, n[key]?.state === "done" ? n[key] : { state: "skipped" }])));
-        setTimeout(() => { setReport(event.report); setStep("results"); }, PACE_MS);
+        setTimeout(() => { setReport(event.report); setStep("results"); void save(event.report); }, PACE_MS);
       }
     }, PACE_MS);
     return () => clearInterval(timer);
@@ -142,14 +155,33 @@ export default function ClaimsPage() {
   function restart() {
     setStep("resume"); setResume(null); setClaims([]); setPicked([]); setTranscript(null); setSample(false);
     setConsent(false); setReport(null); setError(""); setCode(null); setRepos([]); setNewRepo(""); setLinks([]); setWithCode(false);
+    setCandidate(""); setCheckId(null); loadHistory();
     window.history.replaceState(null, "", "/check");
   }
 
   const remove = async () => {
-    if (!report?.run_id || !window.confirm("Delete this report?")) return;
-    await api(`/api/reviews/${encodeURIComponent(report.run_id)}`, "DELETE").catch(e => setError(e.message));
+    if (!report?.run_id || !window.confirm("Delete this check and its report?")) return;
+    const path = checkId ? `/api/reviews/claims/history/${checkId}` : `/api/reviews/${encodeURIComponent(report.run_id)}`;
+    await api(path, "DELETE").catch(e => setError(e.message));
     restart();
   };
+
+  // Save every finished check under the candidate's name, with the code result if there was one.
+  async function save(next: Report) {
+    if (!next.run_id) return;
+    const saved = await api<{ id: string }>("/api/reviews/claims/save", "POST", {
+      run_id: next.run_id, candidate_name: candidate.trim() || (sample ? "Asha Rao (sample)" : "Unnamed candidate"), code,
+    }).catch(() => null);
+    if (saved) setCheckId(saved.id);
+  }
+
+  async function openCheck(id: string) {
+    setError("");
+    try {
+      const data = await api<{ check: SavedCheck & { code_result: CodeResult | null }; report: Report }>(`/api/reviews/claims/history/${id}`);
+      setReport(data.report); setCode(data.check.code_result); setCheckId(id); setCandidate(data.check.candidate); setStep("results");
+    } catch (e) { setError((e as Error).message); }
+  }
 
   const live = !!settings?.configured;
 
@@ -162,6 +194,23 @@ export default function ClaimsPage() {
           <Screen title="Upload a resume">
             <Drop accept=".pdf,.txt,.md" hint="PDF or TXT" onFile={async f => readResume(f.name, await toBase64(f))} />
             <button className="btn-ghost mx-auto mt-5 flex" onClick={startSample}><FlaskConical size={15} /> Use sample files</button>
+            {history.length > 0 && (
+              <div className="mt-8">
+                <p className="label">Recent checks</p>
+                <ul className="divide-y divide-line rounded-md border border-line">
+                  {history.slice(0, 6).map(h => (
+                    <li key={h.id}>
+                      <button onClick={() => openCheck(h.id)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm hover:bg-raised/40">
+                        <span className="min-w-0 flex-1 truncate font-medium">{h.candidate}</span>
+                        <span className="text-xs text-muted">{new Date(h.created_at).toLocaleDateString()}</span>
+                        <span className="w-24 text-right text-xs text-good">{h.interview.backed}/{h.interview.total} interview</span>
+                        <span className="w-20 text-right text-xs text-muted">{h.code ? `${h.code.found}/${h.code.total} code` : "—"}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </Screen>
         )}
 
@@ -251,6 +300,9 @@ export default function ClaimsPage() {
 
         {step === "interview" && (
           <Screen title="Upload the interview transcript">
+            <label className="label" htmlFor="candidate">Candidate name</label>
+            <input id="candidate" className="field mb-5" maxLength={80} placeholder={sample ? "Asha Rao (sample)" : "Name, to find this check later"}
+                   value={candidate} onChange={e => setCandidate(e.target.value)} />
             {transcript
               ? <FileRow name={transcript.name} onClear={sample ? undefined : () => setTranscript(null)} />
               : <Drop accept=".txt,.md" hint="TXT with Interviewer: and Candidate: lines"
@@ -274,7 +326,8 @@ export default function ClaimsPage() {
           </Screen>
         )}
 
-        {step === "results" && report && <Results report={report} code={code} onDelete={remove} onRestart={restart} />}
+        {step === "results" && report && <Results report={report} code={code} onDelete={remove} onRestart={restart}
+                                                  saved={checkId ? `${candidate.trim() || "Saved"} · kept ${retention} days` : ""} />}
 
         {error && <p role="alert" className="mt-5 text-center text-sm text-warn">{error}</p>}
       </div>
@@ -404,13 +457,21 @@ function CodeSummary({ code }: { code: CodeResult }) {
   );
 }
 
-function Results({ report, code, onDelete, onRestart }: { report: Report; code: CodeResult | null; onDelete: () => void; onRestart: () => void }) {
+function Results({ report, code, onDelete, onRestart, saved }: {
+  report: Report; code: CodeResult | null; onDelete: () => void; onRestart: () => void; saved: string;
+}) {
   const findings = report.final?.findings ?? [];
   const count = (s: Status) => findings.filter(f => f.status === s).length;
   const claimText = Object.fromEntries(report.criteria.map(c => [c.id, c.description]));
   return (
     <section className="space-y-4">
-      {findings.length > 0 && <Coverage findings={findings} />}
+      {saved && <p className="text-xs text-muted">{saved}</p>}
+      {findings.length > 0 && (
+        <div className={`grid gap-4 ${code ? "md:grid-cols-[2fr_1fr]" : ""}`}>
+          <Coverage findings={findings} />
+          {code && <CodeCoverage code={code} claims={report.criteria.map(c => c.description)} />}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-5">
         {(["demonstrated", "needs_verification", "not_assessed"] as Status[]).map(s => {
           const { text, className, Icon } = LOOK[s];
@@ -448,7 +509,7 @@ export function Coverage({ findings }: { findings: Finding[] }) {
     <div className="card flex flex-wrap items-center gap-6 p-5">
       <div>
         <p className="text-4xl font-semibold tabular-nums">{backed}<span className="text-xl text-muted">/{total}</span></p>
-        <p className="text-xs text-muted">claims backed</p>
+        <p className="text-xs text-muted">backed in interview</p>
       </div>
       <div className="min-w-48 flex-1">
         <div className="flex h-2.5 overflow-hidden rounded-full bg-raised">
@@ -458,6 +519,20 @@ export function Coverage({ findings }: { findings: Finding[] }) {
           })}
         </div>
         <p className="mt-2 text-xs text-muted">{Math.round((backed / total) * 100)}% claim coverage</p>
+      </div>
+    </div>
+  );
+}
+
+// Code evidence is a separate number on purpose: a word found in code is weaker evidence than an interview answer.
+function CodeCoverage({ code, claims }: { code: CodeResult; claims: string[] }) {
+  const found = code.claims.filter(c => claims.includes(c.claim) && c.status === "in_code").length;
+  return (
+    <div className="card flex items-center gap-4 p-5">
+      <CodeIcon size={22} className="text-accent" />
+      <div>
+        <p className="text-3xl font-semibold tabular-nums">{found}<span className="text-lg text-muted">/{claims.length}</span></p>
+        <p className="text-xs text-muted">found in code</p>
       </div>
     </div>
   );

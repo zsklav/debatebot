@@ -78,6 +78,29 @@ class StorageContract:
         self.assertIsNone(self.repository.get_run(self.run_id, owner_id="bob"))
         self.assertIsNotNone(self.repository.get_run(self.run_id, owner_id="alice"))
 
+    def test_claim_checks_group_by_candidate_expire_and_delete(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        name = "Candidate " + str(uuid4())
+        def check(run, days):
+            return {"id": str(uuid4()), "run_id": run, "resume_text": "Built X", "transcript": "Candidate: hi",
+                    "claims": ["Built X"], "code": None, "interview_backed": 1, "interview_total": 1,
+                    "code_found": None, "code_total": None, "demo": False, "expires_at": now + timedelta(days=days)}
+        self.repository.save_run(self.run_id, "post_interview_review", "t", {"status": "complete"}, owner_id="alice")
+        kept = self.repository.save_claim_check(check(self.run_id, 30), name, "alice")
+        old_run = "storage-test-" + str(uuid4())
+        self.repository.save_run(old_run, "post_interview_review", "t", {}, owner_id="alice")
+        old = self.repository.save_claim_check(check(old_run, -1), name, "alice")
+        listed = self.repository.list_claim_checks("alice", now)
+        self.assertEqual([c["id"] for c in listed if c["candidate"] == name], [kept["id"]])  # Expired one purged.
+        self.assertIsNone(self.repository.get_run(old_run, owner_id="alice"))  # Its report went too.
+        self.assertIsNone(self.repository.get_claim_check(old["id"], "alice", now))
+        self.assertIsNone(self.repository.get_claim_check(kept["id"], "bob", now))
+        self.assertEqual(self.repository.get_claim_check(kept["id"], "alice", now)["interview"], {"backed": 1, "total": 1})
+        self.assertIsNone(self.repository.delete_claim_check(kept["id"], "bob"))
+        self.assertEqual(self.repository.delete_claim_check(kept["id"], "alice"), self.run_id)
+        self.assertEqual([c for c in self.repository.list_claim_checks("alice", now) if c["candidate"] == name], [])
+
     def test_corrections_append_and_delete_are_owner_and_kind_scoped(self):
         kind = "post_interview_review"
         self.repository.save_run(self.run_id, kind, "private", {"status": "complete"}, owner_id="alice")
