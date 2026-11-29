@@ -463,3 +463,20 @@ class ClaimCheckerTests(unittest.TestCase):
     def test_stream_rejects_missing_consent_before_streaming(self):
         body = {'transcript': demo.CLAIM_TRANSCRIPT, 'resume': '', 'claims': ['Built a Redis caching layer for lookups']}
         self.assertEqual(self.client.post('/api/reviews/claims/check/stream', json=body).status_code, 400)
+
+
+class JudgeCannotOverruleAgreementTests(unittest.TestCase):
+    def test_two_agreeing_reviewers_outrank_the_judge(self):
+        from app.review.models import CouncilOutput, settle_resolution, validate_adjudication
+        reviewer = {'criterion_id': 'c1', 'status': 'needs_verification', 'explanation': 'Partly shown in the answer.',
+                    'evidence': [{'source_id': 'transcript-002', 'quote': 'I used Redis'}]}
+        reviews = [{'findings': [reviewer]}, {'findings': [{**reviewer, 'evidence': []}]}]
+        judged = CouncilOutput.model_validate({'summary': 'A summary of at least twenty chars.', 'findings': [
+            {'criterion_id': 'c1', 'status': 'not_assessed', 'explanation': 'Judge thinks nothing shown.',
+             'evidence': [], 'resolution': 'unresolved'}]})
+        changed = settle_resolution(judged, reviews)
+        finding = judged.findings[0]
+        self.assertEqual((finding.status, finding.resolution), ('needs_verification', 'agreed'))
+        self.assertEqual(finding.evidence[0].quote, 'I used Redis')  # The reviewer with more evidence is kept.
+        self.assertEqual(changed[0]['reason'], 'judge overruled two agreeing reviewers')
+        validate_adjudication(judged, reviews)

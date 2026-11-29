@@ -35,8 +35,22 @@ report. At most 3 model calls, no automatic retries.
 - Meaning check stress test (every answer quoted as "demonstrated"): warns on 8 of 13
   wrong cases, false alarm on 2 of 7 right cases. It cannot catch off-topic or
   confident-but-wrong answers.
-- Council results: `python -m tools.review_eval --report`. Free-model limits mean the run
-  may be partial; partial runs are reported as partial.
+- Live run on free models (partial: free-tier rate limits stopped it after 11 of 20 complete
+  councils): 0 overclaims for every system. Reviewer 1 agreed with the key on 12 of 13
+  (kappa 0.88), Reviewer 2 on 10 of 11 (0.86), the council on 9 of 11 (0.73). Median 6.1 s
+  and about 4,300 tokens per review. Reproduce with `python -m tools.review_eval --report`.
+- Finding from that run: on case 12 both reviewers said "needs verification" and the judge
+  changed it to "not assessed". Code blocked a false "agreed" but did not stop a judge from
+  overruling two reviewers who agree. Fixed: when both reviewers give the same status, code keeps
+  their (already quote-checked) finding and records the judge's change in the audit.
+
+## Resume claim check
+
+The home page applies the same pipeline to resumes: each claim (an exact resume line chosen by
+a fixed rule) becomes one criterion. An optional code step downloads the candidate's public
+GitHub repository as one zip and searches it for each claim's key terms with exact text search,
+so every code line shown exists. Tested on this repository: 98 files in about 2 seconds.
+A plan written in docs first counted as code; docs now count only as "docs only".
 
 ## Limits
 
