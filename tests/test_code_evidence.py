@@ -76,3 +76,19 @@ class DocsAreNotCodeTests(unittest.TestCase):
         files = {"docs/ROADMAP.md": "Later: deploy on Kubernetes clusters.", "app/main.py": "print('hi')"}
         found = code_evidence.match_claims(["Deployed Kubernetes clusters on AWS"], files)[0]
         self.assertEqual(found["status"], "readme_only")
+
+
+class HiddenPdfLinkTests(unittest.TestCase):
+    def test_clickable_links_in_a_pdf_are_found(self):
+        import base64
+        from pypdf import PdfWriter
+        from pypdf.annotations import Link
+        from app.review.claims import resume_text
+        writer = PdfWriter()
+        writer.add_blank_page(width=300, height=300)
+        for i, url in enumerate(["https://github.com/a/shop-api", "https://github.com/a/notes-app"]):
+            writer.add_annotation(page_number=0, annotation=Link(rect=(0, i * 30, 100, i * 30 + 20), url=url))
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        text = resume_text("cv.pdf", base64.b64encode(buffer.getvalue()).decode())
+        self.assertEqual(code_evidence.find_links(text)[0], ["a/shop-api", "a/notes-app"])

@@ -45,6 +45,17 @@ def resume_text(filename, content_base64):
         try:
             reader = PdfReader(io.BytesIO(data))
             text = "\n".join(page.extract_text() or "" for page in reader.pages[:5])
+            # Clickable words like "GitHub" hide their address in a link annotation, not in the text.
+            hidden = []
+            for page in reader.pages[:5]:
+                for annotation in page.get("/Annots") or []:
+                    action = annotation.get_object().get("/A") or {}
+                    uri = action.get("/URI") if hasattr(action, "get") else None
+                    if isinstance(uri, str) and uri.startswith(("http://", "https://")) and uri not in text:
+                        hidden.append(uri)
+            if hidden:
+                line = "\nLinks: " + " ".join(list(dict.fromkeys(hidden))[:6])
+                text = text.replace("\r", "")[: 4000 - len(line)] + line  # Keep the links inside the 4,000 cap.
         except Exception:
             raise ValueError("The PDF could not be read")
     elif re.search(r"\.(txt|md)$", filename, re.I):
