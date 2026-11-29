@@ -59,6 +59,9 @@ def build_auth(repository):
         expected = public_origin or str(request.base_url).rstrip("/")
         if (origin and origin.rstrip("/") != expected) or request.headers.get("sec-fetch-site") == "cross-site":
             raise HTTPException(403, "Cross-origin write rejected")
+        # A bodiless DELETE cannot carry form data; HTML forms cannot send DELETE at all.
+        if request.method == "DELETE" and request.headers.get("content-length", "0") == "0":
+            return
         if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
             raise HTTPException(415, "Use application/json for write requests")
 

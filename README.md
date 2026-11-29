@@ -4,7 +4,7 @@ sdk: docker
 app_port: 8080
 pinned: false
 license: mit
-short_description: Evidence-backed debates and post-interview review
+short_description: Evidence-backed post-interview review
 ---
 
 # DebateBot · Review Council
@@ -22,8 +22,7 @@ PostgreSQL**.
 | 5. Report | Each skill: status, exact quotes, agreement. A person makes every decision | 0 |
 
 Every quote must appear word for word in a candidate answer, or the report rejects
-it. The tool never recommends hiring or ranks people. The debate workspace is a
-separate practice tool in the same app.
+it. The tool never recommends hiring or ranks people.
 
 ## Live demo
 
@@ -38,7 +37,7 @@ Limits of the public demo:
   reviews run only when the Space owner adds a free-model key, with a daily cap
   ([how to turn them on](docs/HF_SPACE_LIVE_REVIEW.md)). The `/review` page shows
   whether live reviews are on and how many are left today.
-- **Debate and AI notes are off** (they need a Groq key).
+- **AI notes are off** (they need a Groq key).
 - **Storage is volatile.** Without a database, accounts and saved reports disappear
   when the Space restarts or sleeps.
 - **Do not enter real interview data.** This is a demonstration.
@@ -65,8 +64,6 @@ Limits of the public demo:
 - **Synthetic sample**: exercises the real cached encoder, isolated Qdrant
   retrieval, LangGraph workflow and report storage with clearly labelled scripted
   outputs. It makes zero external model requests.
-- **Debate workspace** at `/`: three personas, multi-turn chat, argument scoring
-  and a single-weakness critique. Successful identical analyses are reused.
 - **Private saved records**: cookie authentication and owner-scoped storage.
   PostgreSQL persists records; explicitly disclosed memory mode is volatile.
 
@@ -104,7 +101,7 @@ Copy-Item .env.example .env
 
 Edit `.env` locally. Never commit credentials.
 
-- `GROQ_API_KEY`: needed for debate/research generation; source preview and the
+- `GROQ_API_KEY`: needed only for optional notebook AI notes; source preview and the
   scripted council do not need a generation key.
 - `DATABASE_URL`: PostgreSQL connection string. Without it, accounts and reports
   use volatile process memory. Apply migrations when configuring PostgreSQL:
@@ -134,8 +131,7 @@ Then start the server:
 ```
 
 Open [Interview Notebook](http://127.0.0.1:8000/notebook),
-[Review Council](http://127.0.0.1:8000/review) or
-[DebateBot](http://127.0.0.1:8000/). Create a local account and try the synthetic
+[Review Council](http://127.0.0.1:8000/review) (also the home page). Create a local account and try the synthetic
 sample. The server uses cached embedding files and never downloads them at
 startup.
 
@@ -175,7 +171,6 @@ app/                 Python application
   main.py            ASGI entry point
   api/               Application factory and HTTP routers
   core/              Shared cache, paths and model configuration
-  debate/            Persona conversations, scoring and critique
   review/            Post-interview contracts, retrieval, council, adapters and routes
   notebook/          Timestamped imports, editable notes, history and export
   integrations/      Google OAuth, native Meet reads and durable import jobs
@@ -216,12 +211,10 @@ Run module entry points from the repository root:
 
 | Command (`python -m …`) | Purpose |
 | --- | --- |
-| `tools.chat` | Interactive debate/critique CLI; uses API quota |
-| `tools.eval_findhole` | Original ten-case development evaluation; uses API quota |
 | `tools.review_eval --humans` | Agreement between labellers; no model request |
 | `tools.review_eval --report` | Score saved council runs; no model request |
 
-The ten fallacy examples and the 20 review cases are development sets, not
+The 20 review cases are a development set, not
 held-out accuracy estimates.
 
 ## Container
@@ -238,7 +231,7 @@ transcripts to a model provider.
 
 | Works without keys | Needs a key or setup |
 | --- | --- |
-| Accounts, notebooks, transcript import, editing and export | Debate, research and AI notes (`GROQ_API_KEY`) |
+| Accounts, notebooks, transcript import, editing and export | AI notes (`GROQ_API_KEY`) |
 | Review Council **Try a sample** (scripted outputs, labelled synthetic) | Live Review Council (`OPENROUTER_API_KEY` and `POST_REVIEW_*`) |
 | Synthetic Meet import demo | Real Google Meet import (OAuth client, not tested) |
 

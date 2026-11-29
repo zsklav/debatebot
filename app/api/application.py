@@ -9,11 +9,10 @@ from contextlib import suppress
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from groq import Groq
 
-from app.api.debates import build_router as debate_router
 from app.auth import build_auth
 from app.core.paths import FRONTEND, ROOT
 from app.notebook.routes import build_router as notebook_router
@@ -62,7 +61,6 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
     app.state.meet_imports = imports
     auth_router, require_user = build_auth(repository)
     app.include_router(auth_router)
-    app.include_router(debate_router(repository, client, require_user))
     app.include_router(review_router(repository, require_user))
     app.include_router(notebook_router(repository, require_user, client))
     app.include_router(google_router(repository, require_user, google, imports))
@@ -101,8 +99,8 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
         return response
 
     @app.get("/", include_in_schema=False)
-    def workspace():
-        return FileResponse(FRONTEND / "index.html")
+    def home():
+        return RedirectResponse("/review")
 
     @app.get("/review", include_in_schema=False)
     def review_workspace():

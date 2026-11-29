@@ -7,9 +7,7 @@ from unittest.mock import Mock, patch
 from contextlib import nullcontext
 from uuid import uuid4
 
-from app.debate.engine import Debate
 from app.storage import MemoryRepository, PostgresRepository, SessionConflict
-from test_baseline import completion
 
 
 class StorageContract:
@@ -75,12 +73,7 @@ class StorageContract:
             reopened.update_notebook(self.notebook_id, original, 0, [])
         self.assertEqual(reopened.get_notebook(self.notebook_id)["document"]["title"], "Edited title")
 
-    def test_ownership_filters_reads_updates_and_runs(self):
-        self.repository.create_session(self.sid, self.debate, owner_id="alice")
-        self.assertIsNone(self.repository.load_session(self.sid, self.client, owner_id="bob"))
-        self.assertIsNotNone(self.repository.load_session(self.sid, self.client, owner_id="alice"))
-        with self.assertRaises(SessionConflict):
-            self.repository.update_session(self.sid, self.debate, 0, owner_id="bob")
+    def test_ownership_filters_runs(self):
         self.repository.save_run(self.run_id, "research", "private", {"status": "partial"}, owner_id="alice")
         self.assertIsNone(self.repository.get_run(self.run_id, owner_id="bob"))
         self.assertIsNotNone(self.repository.get_run(self.run_id, owner_id="alice"))
@@ -101,52 +94,7 @@ class StorageContract:
 
     def setUp(self):
         self.repository = self.make_repository()
-        self.client = Mock()
-        self.client.chat.completions.create.return_value = completion("Why?")
-        self.sid = "storage-test-" + str(uuid4())
         self.run_id = "storage-test-" + str(uuid4())
-        self.debate = Debate(self.client, "socratic", model="stored-model")
-
-    def test_round_trip_preserves_prompt_model_messages_and_tokens(self):
-        self.repository.create_session(self.sid, self.debate)
-        debate, revision = self.repository.load_session(self.sid, self.client)
-        debate.respond("A claim")
-        self.repository.update_session(self.sid, debate, revision)
-        loaded, revision = self.reopened().load_session(self.sid, self.client)
-        self.assertEqual(loaded.model, "stored-model")
-        self.assertEqual(loaded.messages[0], self.debate.messages[0])
-        self.assertEqual(loaded.turn_count(), 1)
-        self.assertEqual(loaded.total_tokens, 12)
-        self.assertEqual(revision, 1)
-
-    def test_stale_writer_cannot_overwrite_completed_turn(self):
-        self.repository.create_session(self.sid, self.debate)
-        first, revision = self.repository.load_session(self.sid, self.client)
-        second, stale = self.repository.load_session(self.sid, self.client)
-        first.respond("First update")
-        self.repository.update_session(self.sid, first, revision)
-        second.respond("Stale update")
-        with self.assertRaises(SessionConflict):
-            self.repository.update_session(self.sid, second, stale)
-        loaded, _ = self.repository.load_session(self.sid, self.client)
-        self.assertIn("First update", loaded.transcript())
-        self.assertNotIn("Stale update", loaded.transcript())
-
-    def test_mutating_loaded_session_does_not_change_saved_snapshot(self):
-        self.repository.create_session(self.sid, self.debate)
-        loaded, _ = self.repository.load_session(self.sid, self.client)
-        loaded.messages.append({"role": "user", "content": "Not committed"})
-        saved, _ = self.repository.load_session(self.sid, self.client)
-        self.assertEqual(saved.turn_count(), 0)
-        self.assertNotIn("Not committed", saved.transcript())
-
-    def test_failed_generation_leaves_saved_session_unchanged(self):
-        self.repository.create_session(self.sid, self.debate)
-        loaded, _ = self.repository.load_session(self.sid, self.client)
-        self.client.chat.completions.create.side_effect = TimeoutError("fake timeout")
-        with self.assertRaises(TimeoutError):
-            loaded.respond("A claim")
-        self.assertEqual(self.repository.load_session(self.sid, self.client)[0].turn_count(), 0)
 
     def test_run_roundtrip_and_missing_records(self):
         result = {"status": "partial", "events": [{"tool": "search_evidence"}], "run_id": self.run_id}
@@ -155,7 +103,6 @@ class StorageContract:
         self.assertEqual(stored["result"], result)
         self.assertEqual(stored["kind"], "research")
         self.assertIsNone(self.repository.get_run("missing-" + str(uuid4())))
-        self.assertIsNone(self.repository.load_session("missing-" + str(uuid4()), self.client))
 
 
 class MemoryTests(StorageContract, unittest.TestCase):
@@ -184,25 +131,6 @@ class PostgresTests(StorageContract, unittest.TestCase):
         finally:
             self.repository._execute(lambda conn: conn.execute("DELETE FROM app_users WHERE id=%s", (user_id,)))
 
-    def test_new_api_instance_reopens_saved_debate(self):
-        from fastapi.testclient import TestClient
-        from app.api.application import create_app
-
-        with patch.dict(os.environ, {"DATABASE_URL": self.dsn, "DEBATEBOT_AUTH_REQUIRED": "0"}, clear=True):
-            app = create_app(client=self.client, load_environment=False, start_workers=False)
-            with TestClient(app) as api:
-                created = api.post("/api/debate", json={"persona_key": "socratic"})
-                self.sid = created.json()["session_id"]
-                self.assertEqual(api.post(f"/api/debate/{self.sid}/turn", json={"message": "Saved claim"}).status_code, 200)
-            # New application and repository instance; no session cache is shared.
-            restarted = create_app(client=self.client, load_environment=False, start_workers=False)
-            self.assertIsNot(app.state.repository, restarted.state.repository)
-            with TestClient(restarted) as api:
-                restored = api.get(f"/api/debate/{self.sid}")
-                self.assertEqual(restored.json()["turn_count"], 1)
-                self.assertIn("Saved claim", restored.json()["transcript"])
-                self.assertEqual(restored.json()["messages"][0]["role"], "user")
-
     def make_repository(self):
         from dotenv import dotenv_values
         self.dsn = os.environ.get("DEBATEBOT_TEST_DATABASE_URL") or dotenv_values(
@@ -219,7 +147,6 @@ class PostgresTests(StorageContract, unittest.TestCase):
 
     def tearDown(self):
         # Remove only records whose unique IDs this test created, never user data.
-        self.repository._execute(lambda conn: conn.execute("DELETE FROM debate_sessions WHERE id=%s", (self.sid,)))
         self.repository._execute(lambda conn: conn.execute("DELETE FROM analysis_runs WHERE id=%s", (self.run_id,)))
         if hasattr(self, "notebook_id"):
             self.repository._execute(lambda conn: conn.execute("DELETE FROM interview_notebooks WHERE id=%s", (self.notebook_id,)))
