@@ -18,9 +18,9 @@ RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r re
 
 COPY --chown=user:user . .
 
-# The application never downloads models at runtime. Fetch the embedding model and
-# index the small study-summary corpus now; the build fails here if either step fails.
-RUN python -m app.evidence.retrieval index
+# The application never downloads models at runtime. Fetch the embedding model now;
+# the build fails here if the download fails.
+RUN python -m app.review.embedding download
 
 # Don't bake secrets into the image. .env is excluded by .dockerignore; set keys
 # as runtime secrets in your deploy platform (for example Hugging Face Spaces secrets).

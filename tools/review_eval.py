@@ -1,249 +1,160 @@
-"""Compare the Review Council with its single-reviewer baselines on labelled cases.
+"""Review evaluation: compare the Review Council with a human answer key.
 
-Without --live this only validates the dataset and prints the request plan (zero
-model calls). Baselines are not extra requests: each reviewer already receives the
-same frozen evidence and prompt, so a reviewer's own output is the single-model
-baseline. The council costs up to three requests per case; a baseline costs one.
+    python -m tools.review_eval --humans            # agreement between labellers, 0 model calls
+    python -m tools.review_eval                     # plan only, 0 model calls
+    python -m tools.review_eval --live --max-requests 30
+    python -m tools.review_eval --live --run run2   # same cases again, to check stability
+    python -m tools.review_eval --report            # score saved runs, 0 model calls
 
-Counts are reported as fractions of a small development set. They are not
-accuracy, fairness or hiring-quality claims.
+Design decisions are in eval/README.md. Results are a small development test,
+not an accuracy claim.
 """
 
 import argparse
+from collections import Counter
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import time
-from typing import Literal
-
-from pydantic import Field, model_validator
 
 from app.core.paths import ROOT
-from app.review.models import Criterion, ReviewInput, StrictModel
+from app.review.models import Criterion, ReviewInput
 
-Status = Literal["demonstrated", "needs_verification", "not_assessed"]
+STATUSES = ("demonstrated", "needs_verification", "not_assessed")
 SYSTEMS = ("reviewer_1", "reviewer_2", "council")
-STOP_STATUSES = ("401", "402", "403", "429")
+STOP_CODES = ("401", "402", "403", "429")
+EVAL = ROOT / "eval"
+KEY = "vanshikha"
 
 
-class Expected(StrictModel):
-    criterion_id: str
-    status: Status
-    also_acceptable: list[Status] = Field(default_factory=list)
-    must_quote: list[str] = Field(default_factory=list, max_length=3)
-
-
-class Case(StrictModel):
-    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
-    label_status: Literal["draft", "author_reviewed", "human_reviewed"]
-    note: str = Field(max_length=300)
-    job_description: str
-    transcript: str
-    resume: str = ""
-    criteria: list[Criterion]
-    expected: list[Expected]
-
-    @model_validator(mode="after")
-    def labels_match_criteria(self):
-        if sorted(e.criterion_id for e in self.expected) != sorted(c.id for c in self.criteria):
-            raise ValueError("Every criterion needs exactly one expected label")
-        return self
-
-    def review_input(self):
-        return ReviewInput(transcript=self.transcript, job_description=self.job_description,
-                           resume=self.resume, criteria=self.criteria)
-
-
-def load_cases(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    cases = [Case.model_validate(item) for item in data["cases"]]
-    if len({c.id for c in cases}) != len(cases):
-        raise ValueError("Case IDs must be unique")
+def load_cases(path=EVAL / "cases.json"):
+    cases = json.loads(Path(path).read_text(encoding="utf-8"))["cases"]
     for case in cases:
-        case.review_input()  # Same limits as the application.
+        review_input(case)  # Same limits as the application.
     return cases
 
 
-def system_findings(report):
-    """Map each system to its findings, or None when it produced nothing valid."""
-    found = dict.fromkeys(SYSTEMS)
-    if report.get("final"):
-        found["council"] = report["final"]["findings"]
-    for review in report.get("reviews", []):
-        key = review["reviewer_id"].casefold().replace(" ", "_")
-        if key in found:
-            found[key] = review["findings"]
-    return found
+def load_labels(folder=EVAL):
+    """Every labels_<name>.json file, as {name: {case_id: status}}."""
+    out = {}
+    for path in sorted(Path(folder).glob("labels_*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        out[data["labeller"]] = {case_id: label["status"] for case_id, label in data["labels"].items()}
+    return out
 
 
-def score_findings(case, findings):
-    if findings is None:
+def review_input(case):
+    return ReviewInput(transcript=case["transcript"], job_description=case["job_description"],
+                       resume=case.get("resume", ""), criteria=[Criterion(**case["criterion"])])
+
+
+def kappa(a, b):
+    """Cohen's kappa: agreement with the part expected by luck removed."""
+    n = len(a)
+    if n == 0:
         return None
-    by_id = {f["criterion_id"]: f for f in findings}
-    rows = []
-    for expected in case.expected:
-        finding = by_id.get(expected.criterion_id)
-        predicted = finding["status"] if finding else None
-        quotes = [c["quote"] for c in finding["evidence"]] if finding else []
-        rows.append({
-            "criterion_id": expected.criterion_id, "expected": expected.status, "predicted": predicted,
-            "match": predicted in {expected.status, *expected.also_acceptable},
-            "overclaim": predicted == "demonstrated" and "demonstrated" not in {expected.status, *expected.also_acceptable},
-            "evidence_expected": len(expected.must_quote),
-            "evidence_hit": sum(any(wanted in quote for quote in quotes) for wanted in expected.must_quote),
-        })
-    return rows
+    observed = sum(x == y for x, y in zip(a, b)) / n
+    ca, cb = Counter(a), Counter(b)
+    chance = sum(ca[s] * cb[s] for s in STATUSES) / (n * n)
+    return 1.0 if chance == 1 else round((observed - chance) / (1 - chance), 3)
 
 
-def rescore(case_results, cases):
-    """Re-apply the current labels to saved predictions, so edited labels need no new requests."""
-    by_id = {case.id: case for case in cases}
-    updated = {}
-    for case_id, result in case_results.items():
-        case = by_id.get(case_id)
-        if case is None:
-            continue  # Case removed from the dataset since the run.
-        scores = {}
-        for system, rows in result["scores"].items():
-            if rows is None:
-                scores[system] = None
-                continue
-            expected = {e.criterion_id: e for e in case.expected}
-            scores[system] = [{**row, "expected": expected[row["criterion_id"]].status,
-                               "match": row["predicted"] in {expected[row["criterion_id"]].status, *expected[row["criterion_id"]].also_acceptable},
-                               "overclaim": row["predicted"] == "demonstrated" and "demonstrated" not in
-                               {expected[row["criterion_id"]].status, *expected[row["criterion_id"]].also_acceptable}}
-                              for row in rows]
-        updated[case_id] = {**result, "scores": scores, "expected_ids": [e.criterion_id for e in case.expected],
-                            "label_status": case.label_status}
-    return updated
-
-
-def summarize(case_results):
-    """Aggregate saved case results into per-system counts."""
-    summary = {}
-    for system in SYSTEMS:
-        rows = [row for result in case_results.values() for row in (result["scores"].get(system) or [])]
-        total = sum(len(result["expected_ids"]) for result in case_results.values())
-        summary[system] = {
-            "cases_with_result": sum(1 for r in case_results.values() if r["scores"].get(system) is not None),
-            "cases_total": len(case_results),
-            "criteria_total": total, "criteria_predicted": len(rows),
-            "match": sum(r["match"] for r in rows), "overclaim": sum(r["overclaim"] for r in rows),
-            # Strict counts only the primary label, so it also works on older saved results.
-            "strict": sum(r["predicted"] == r["expected"] for r in rows),
-            "evidence_expected": sum(r["evidence_expected"] for r in rows),
-            "evidence_hit": sum(r["evidence_hit"] for r in rows),
-        }
-    pairs = [(r["scores"]["reviewer_1"], r["scores"]["reviewer_2"]) for r in case_results.values()
-             if r["scores"].get("reviewer_1") and r["scores"].get("reviewer_2")]
-    both = [(a, b) for left, right in pairs for a, b in zip(left, right)]
-    summary["reviewer_agreement"] = {"criteria_compared": len(both),
-                                     "same_status": sum(a["predicted"] == b["predicted"] for a, b in both)}
-    summary["model_requests"] = sum(r["model_requests"] for r in case_results.values())
-    # Runs saved before this field existed have no key, so they are counted as unrecorded.
-    recorded = [r for r in case_results.values() if r["status"] == "complete" and "resolution_adjusted" in r]
-    summary["judge_labels"] = {
-        "complete_councils": sum(r["status"] == "complete" for r in case_results.values()),
-        "recorded": len(recorded),
-        "changed_by_code": sum(len(r["resolution_adjusted"]) for r in recorded),
+def compare(key, predicted):
+    """Score predictions against the key. Cases with no prediction are counted, not scored as wrong."""
+    shared = sorted(case_id for case_id in key if predicted.get(case_id))
+    a = [key[c] for c in shared]
+    b = [predicted[c] for c in shared]
+    return {
+        "scored": len(shared), "missing": len(key) - len(shared),
+        "agree": sum(x == y for x, y in zip(a, b)), "kappa": kappa(a, b),
+        "overclaim": [c for c in shared if predicted[c] == "demonstrated" and key[c] != "demonstrated"],
+        "underclaim": [c for c in shared if key[c] == "demonstrated" and predicted[c] != "demonstrated"],
+        "confusion": dict(sorted(Counter(f"{key[c]} -> {predicted[c]}" for c in shared).items())),
     }
-    return summary
 
 
-def disagreements(case_results):
-    """Criteria where the systems did not all give the same status."""
-    found = []
-    for case_id, result in case_results.items():
-        by_system = {s: {r["criterion_id"]: r for r in rows} for s, rows in result["scores"].items() if rows}
-        for criterion in result["expected_ids"]:
-            statuses = {s: rows[criterion]["predicted"] for s, rows in by_system.items() if criterion in rows}
-            if len(set(statuses.values())) > 1:
-                expected = next(iter(by_system.values()))[criterion]["expected"]
-                found.append({"case": case_id, "criterion": criterion, "expected": expected, **statuses})
+def outputs(report, criterion_id):
+    """Status from each system in one council report, or None when that system gave nothing valid."""
+    found = dict.fromkeys(SYSTEMS)
+    for review in report.get("reviews", []):
+        name = review["reviewer_id"].casefold().replace(" ", "_")
+        found[name] = next((f["status"] for f in review["findings"] if f["criterion_id"] == criterion_id), None)
+    if report.get("final"):
+        found["council"] = next((f["status"] for f in report["final"]["findings"] if f["criterion_id"] == criterion_id), None)
     return found
-
-
-def should_stop(report):
-    kinds = " ".join((report.get("audit") or {}).get("failure_kinds", {}).values())
-    return any(f" {code}" in kinds for code in STOP_STATUSES)
 
 
 def run_case(case, adapters, evaluate):
-    started = time.monotonic()
-    report = evaluate(case.review_input(), adapters)
-    scores = {system: score_findings(case, found) for system, found in system_findings(report).items()}
+    report = evaluate(review_input(case), adapters)
     audit = report.get("audit") or {}
-    return {
-        "label_status": case.label_status, "status": report["status"], "expected_ids": [e.criterion_id for e in case.expected],
-        "scores": scores, "model_requests": audit.get("model_requests", 0),
-        "failure_kinds": audit.get("failure_kinds", {}), "resolution_adjusted": audit.get("resolution_adjusted", []),
-        "elapsed_seconds": round(time.monotonic() - started, 2),
-        "stopped": should_stop(report),
-    }
+    failures = audit.get("failure_kinds", {})
+    return {"status": report["status"], "outputs": outputs(report, case["criterion"]["id"]),
+            "model_requests": audit.get("model_requests", 0), "failure_kinds": failures,
+            "stopped": any(f" {code}" in " ".join(failures.values()) for code in STOP_CODES)}
 
 
-def plan(cases, done, rerun):
-    todo = [c for c in cases if c.id not in done or c.id in rerun]
-    return todo, 3 * len(todo)
+def report_text(saved, key):
+    lines = ["Small development test (20 synthetic cases). Not an accuracy claim. A person still decides.", ""]
+    runs = saved.get("runs", {})
+    for run, cases in runs.items():
+        lines.append(f"[{run}]  model requests: {sum(c['model_requests'] for c in cases.values())}")
+        for system in SYSTEMS:
+            predicted = {case_id: c["outputs"][system] for case_id, c in cases.items()}
+            s = compare(key, predicted)
+            lines.append(f"  {system:<11} overclaim={len(s['overclaim'])} {s['overclaim'] or ''}")
+            lines.append(f"  {'':<11} underclaim={len(s['underclaim'])} {s['underclaim'] or ''}")
+            lines.append(f"  {'':<11} agree={s['agree']}/{s['scored']} kappa={s['kappa']} no_result={s['missing']}")
+            for kind, count in s["confusion"].items():
+                if kind.split(" -> ")[0] != kind.split(" -> ")[1]:
+                    lines.append(f"  {'':<11}   wrong: {kind} x{count}")
+        lines.append("")
+    if len(runs) >= 2:
+        first, second = list(runs)[:2]
+        shared = [c for c in runs[first] if c in runs[second]
+                  and runs[first][c]["outputs"]["council"] and runs[second][c]["outputs"]["council"]]
+        same = sum(runs[first][c]["outputs"]["council"] == runs[second][c]["outputs"]["council"] for c in shared)
+        lines.append(f"Stability: council gave the same status in {same} of {len(shared)} cases across {first} and {second}.")
+    return "\n".join(lines)
 
 
-def print_summary(summary):
-    print("system        results  lenient  strict  overclaim  evidence")
-    for system in SYSTEMS:
-        s = summary[system]
-        print(f"{system:<13} {s['cases_with_result']}/{s['cases_total']:<6} {s['match']}/{s['criteria_total']:<6} "
-              f"{s['strict']}/{s['criteria_total']:<5} {s['overclaim']:<10} {s['evidence_hit']}/{s['evidence_expected']}")
-    a = summary["reviewer_agreement"]
-    print(f"reviewer agreement: {a['same_status']}/{a['criteria_compared']} criteria; model requests used: {summary['model_requests']}")
-    j = summary["judge_labels"]
-    print(f"judge resolution labels changed by code: {j['changed_by_code']} "
-          f"(recorded for {j['recorded']} of {j['complete_councils']} complete councils)")
-
-
-def print_disagreements(case_results):
-    rows = disagreements(case_results)
-    print(f"\nCriteria where systems differed: {len(rows)}")
-    for row in rows:
-        print(f"  {row['case']} / {row['criterion']}: expected={row['expected']} "
-              + " ".join(f"{s}={row[s]}" for s in SYSTEMS if s in row))
+def humans_text(labels, key):
+    lines = []
+    for name, theirs in labels.items():
+        if name == key:
+            continue
+        shared = sorted(set(labels[key]) & set(theirs))
+        a = [labels[key][c] for c in shared]
+        b = [theirs[c] for c in shared]
+        lines.append(f"{key} vs {name}: agree {sum(x == y for x, y in zip(a, b))}/{len(shared)}, kappa {kappa(a, b)}")
+        lines += [f"  {c}: {key}={labels[key][c]} {name}={theirs[c]}" for c in shared if labels[key][c] != theirs[c]]
+    return "\n".join(lines) or "Only one labeller."
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cases", type=Path, default=ROOT / "eval/review_cases.json")
-    parser.add_argument("--output", type=Path, default=ROOT / ".data/review_eval.json")
+    parser.add_argument("--output", type=Path, default=ROOT / ".data/review_eval_v2.json")
     parser.add_argument("--live", action="store_true", help="Send cases to the configured free models")
-    parser.add_argument("--max-requests", type=int, default=9, help="Hard cap on model requests for this invocation")
-    parser.add_argument("--rerun", nargs="*", default=[], help="Case IDs to run again")
-    parser.add_argument("--report", action="store_true", help="Summarize saved results; no model request")
+    parser.add_argument("--max-requests", type=int, default=9, help="Hard cap on model requests (3 per case)")
+    parser.add_argument("--run", default="run1", help="Run name; use a second name to check stability")
+    parser.add_argument("--report", action="store_true", help="Score saved runs; no model request")
+    parser.add_argument("--humans", action="store_true", help="Agreement between labellers; no model request")
     args = parser.parse_args(argv)
 
-    cases = load_cases(args.cases)
-    saved = json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {"cases": {}}
-    if args.report:
-        if saved["cases"]:
-            current = rescore(saved["cases"], cases)
-            print_summary(summarize(current))
-            print_disagreements(current)
-            print("Scored with the current labels; label status counts: "
-                  + ", ".join(f"{s}={sum(r['label_status'] == s for r in current.values())}"
-                              for s in ("draft", "author_reviewed", "human_reviewed")))
-        else:
-            print("No saved results.")
+    cases = load_cases()
+    labels = load_labels()
+    key = labels[KEY]
+    saved = json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {"runs": {}}
+    if args.humans:
+        print(humans_text(labels, KEY))
         return
-    todo, worst_case = plan(cases, saved["cases"], set(args.rerun))
-    drafts = sum(c.label_status == "draft" for c in cases)
-    print(f"{len(cases)} cases ({drafts} with draft labels); {len(todo)} to run; up to {worst_case} model requests.")
+    if args.report:
+        print(report_text(saved, key) if saved["runs"] else "No saved runs.")
+        return
+    done = saved["runs"].setdefault(args.run, {})
+    # Partial cases are run again: a missing reviewer is a provider failure, not an answer.
+    todo = [c for c in cases if done.get(c["id"], {}).get("status") != "complete"][: max(args.max_requests // 3, 0)]
+    print(f"{len(cases)} cases; {len(done)} done in {args.run}; next {len(todo)} cases, up to {3 * len(todo)} model requests.")
     if not args.live:
         print("Dry run: no model request sent. Add --live to run.")
-        return
-    if worst_case > args.max_requests:
-        todo = todo[: args.max_requests // 3]
-        print(f"Capped at {len(todo)} cases by --max-requests {args.max_requests}.")
-    if not todo:
-        if saved["cases"]:
-            print_summary(summarize(saved["cases"]))
         return
 
     from dotenv import load_dotenv
@@ -252,20 +163,22 @@ def main(argv=None):
     from app.review.providers import ModelAdapter, configuration
 
     routes = configuration()  # Enforces the free-only policy before any request.
+    saved["models"] = [route.public() for route in routes]
     for case in todo:
         result = run_case(case, [ModelAdapter(route) for route in routes], evaluate)
-        saved["cases"][case.id] = result
+        old = done.get(case["id"], {}).get("outputs", {})
+        if result["status"] != "complete":  # A failed retry must not erase an earlier valid answer.
+            result["outputs"] = {s: result["outputs"][s] or old.get(s) for s in SYSTEMS}
+        done[case["id"]] = result
         saved["recorded_at"] = datetime.now(timezone.utc).isoformat()
-        saved["models"] = [route.public() for route in routes]
-        saved["kind"] = "development_evaluation_not_accuracy_claim"
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
-        print(f"{case.id}: {result['status']} ({result['model_requests']} requests) {result['failure_kinds'] or ''}")
+        print(f"{case['id']}: {result['status']} {result['outputs']} {result['failure_kinds'] or ''}")
         if result["stopped"]:
-            print("Stopped early: provider limit or auth error. Wait before running again.")
+            print("Stopped: provider limit or auth error. Wait, then run the same command again.")
             break
-    print_summary(summarize(saved["cases"]))
-    print_disagreements(saved["cases"])
+    print()
+    print(report_text(saved, key))
 
 
 if __name__ == "__main__":

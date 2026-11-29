@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from app.api import debates as debate_routes, evidence as evidence_routes
+from app.api import debates as debate_routes
 from app.api.application import create_app
 from app.storage import MemoryRepository
 
@@ -35,50 +35,8 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(finding.call_count, 2)
         self.assertEqual(create.call_count, 2)
 
-    def test_web_research_uses_web_backend_without_opening_local_index(self):
-        client = self.api()
-        module = evidence_routes
-        web = Mock(); web.provider = "test-provider"
-        with patch.object(module,"WebEvidence",return_value=web), patch.object(module,"open_evidence_index") as opening, patch.object(
-                module,"research_claim",return_value={"status":"partial","source_mode":"web","assessment":None}) as researching:
-            response = client.post("/api/research",json={"claim":"A general claim","source":"web"})
-        self.assertEqual(response.status_code,200)
-        self.assertEqual(response.json()["search_provider"],"test-provider")
-        opening.assert_not_called()
-        self.assertEqual(researching.call_args.kwargs["source_mode"],"web")
-
-    def test_missing_web_provider_has_distinct_setup_error(self):
-        client = self.api()
-        module = evidence_routes
-        with patch.object(module,"WebEvidence",side_effect=module.WebUnavailable("missing")):
-            response = client.post("/api/research",json={"claim":"A claim","source":"web"})
-        self.assertEqual(response.status_code,503)
-        self.assertEqual(response.json()["code"],"web_unavailable")
-
-    def test_saved_run_can_be_reopened_and_storage_errors_are_not_model_errors(self):
-        client = self.api()
-        module = evidence_routes
-        index = Mock()
-        with patch.object(module, "open_evidence_index", return_value=nullcontext(index)), patch.object(
-                module, "research_claim", return_value={"status": "partial", "assessment": None}):
-            response = client.post("/api/research", json={"claim": "A claim"})
-        self.assertEqual(response.status_code, 200)
-        run_id = response.json()["run_id"]
-        saved = client.get(f"/api/runs/{run_id}")
-        self.assertEqual(saved.status_code, 200)
-        self.assertEqual(saved.json()["result"], response.json())
-        self.assertEqual(client.get("/api/runs/missing").status_code, 404)
-        from app.storage import StorageUnavailable
-        with patch.object(module, "open_evidence_index", return_value=nullcontext(index)), patch.object(
-                module, "research_claim", return_value={"status": "partial"}), patch.object(
-                self.repository, "save_run", side_effect=StorageUnavailable("private DSN")):
-            failed = client.post("/api/research", json={"claim": "A claim"})
-        self.assertEqual(failed.status_code, 503)
-        self.assertNotIn("private DSN", failed.text)
-
     def test_stale_turn_returns_conflict_without_overwriting_storage(self):
         client = self.api()
-        module = evidence_routes
         sid = self.create_session(client)
         self.provider.chat.completions.create.return_value = completion("Why?")
         from app.storage import SessionConflict
@@ -86,72 +44,6 @@ class InterfaceTests(unittest.TestCase):
             response = client.post(f"/api/debate/{sid}/turn", json={"message": "A claim"})
         self.assertEqual(response.status_code, 409)
         self.assertEqual(client.get(f"/api/debate/{sid}").json()["turn_count"], 0)
-
-    def test_research_api_exposes_budget_termination_without_false_verdict(self):
-        client = self.api()
-        module = evidence_routes
-        index = Mock()
-        self.provider.with_options.return_value = self.provider
-        from test_research import decision, tool
-        self.provider.chat.completions.create.side_effect = [
-            decision(tool("read_passage", {"chunk_id": "unknown"}, str(i))) for i in range(4)]
-        with patch.object(module, "open_evidence_index", return_value=nullcontext(index)):
-            response = client.post("/api/research", json={"claim": "A claim"})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["status"], "partial")
-        self.assertEqual(response.json()["termination_reason"], "step_limit")
-        self.assertIsNone(response.json()["assessment"])
-
-    def test_research_api_rejects_invalid_inputs_before_loading_index(self):
-        client = self.api()
-        with patch.object(evidence_routes, "open_evidence_index") as opening:
-            self.assertEqual(client.post("/api/research", json={"claim": " "}).status_code, 400)
-            self.assertEqual(client.post("/api/research", json={"claim": "x" * 4001}).status_code, 422)
-            opening.assert_not_called()
-
-    def test_evidence_api_combines_real_analysis_and_citation_validation(self):
-        client = self.api()
-        module = evidence_routes
-        index = Mock()
-        index.search.return_value = [{"chunk_id": "c1", "text": "Quitting decreased.",
-                                     "source_url": "https://example.org/study"}]
-        assessment = {"verdict": "insufficient_evidence", "explanation": "This finding does not establish always.",
-                      "suggested_revision": "Limit the claim to the studied population.", "citations": []}
-        self.provider.chat.completions.create.side_effect = [completion(analysis()), completion(json.dumps(assessment))]
-        with patch.object(module, "open_evidence_index", return_value=nullcontext(index)):
-            response = client.post("/api/findhole/evidence", json={"argument": "Remote work always improves productivity."})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["evidence"]["verdict"], "insufficient_evidence")
-        self.assertIn("weakness", response.json())
-        index.search.assert_called_once_with("Remote work always improves productivity.", limit=3)
-
-    def test_evidence_api_rejects_invalid_input_before_opening_index(self):
-        client = self.api()
-        with patch.object(evidence_routes, "open_evidence_index") as opening:
-            for payload, status in (({"argument": " "}, 400), ({"argument": "x" * 4001}, 422),
-                                    ({"argument": "A claim", "limit": 6}, 422)):
-                self.assertEqual(client.post("/api/findhole/evidence", json=payload).status_code, status)
-            opening.assert_not_called()
-        self.provider.chat.completions.create.assert_not_called()
-
-    def test_evidence_api_missing_index_is_actionable(self):
-        client = self.api()
-        module = evidence_routes
-        with patch.object(module, "open_evidence_index", side_effect=module.EvidenceUnavailable("private path")):
-            response = client.post("/api/findhole/evidence", json={"argument": "A claim"})
-        self.assertEqual(response.status_code, 503)
-        self.assertNotIn("private path", response.text)
-        self.provider.chat.completions.create.assert_not_called()
-
-    def test_evidence_api_invalid_generation_returns_error_not_verdict(self):
-        client = self.api()
-        index = Mock()
-        index.search.return_value = [{"chunk_id": "c1", "text": "A passage"}]
-        self.provider.chat.completions.create.side_effect = [completion(analysis()), completion("bad json"), completion("bad json")]
-        with patch.object(evidence_routes, "open_evidence_index", return_value=nullcontext(index)):
-            response = client.post("/api/findhole/evidence", json={"argument": "Remote work always improves productivity."})
-        self.assertEqual(response.status_code, 502)
-        self.assertNotIn("verdict", response.json())
 
     def setUp(self):
         self.provider = Mock()

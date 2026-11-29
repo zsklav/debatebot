@@ -38,7 +38,7 @@ Limits of the public demo:
   reviews run only when the Space owner adds a free-model key, with a daily cap
   ([how to turn them on](docs/HF_SPACE_LIVE_REVIEW.md)). The `/review` page shows
   whether live reviews are on and how many are left today.
-- **Debate, research and AI notes are off** (they need a Groq key).
+- **Debate and AI notes are off** (they need a Groq key).
 - **Storage is volatile.** Without a database, accounts and saved reports disappear
   when the Space restarts or sleeps.
 - **Do not enter real interview data.** This is a demonstration.
@@ -67,12 +67,8 @@ Limits of the public demo:
   outputs. It makes zero external model requests.
 - **Debate workspace** at `/`: three personas, multi-turn chat, argument scoring
   and a single-weakness critique. Successful identical analyses are reused.
-- **Evidence Lab**: local cited evidence assessment and bounded agent research;
-  optional web research has separate external-search disclosure.
 - **Private saved records**: cookie authentication and owner-scoped storage.
   PostgreSQL persists records; explicitly disclosed memory mode is volatile.
-- **Claim CI**: separate read-only CLI for checking declared repository claims
-  against recorded artifacts. Its collector is an opt-in local development tool.
 
 The council is a post-interview evidence assistant. It does not conduct interviews,
 rank applicants or make hiring decisions. Multiple model families and exact quotes
@@ -81,12 +77,13 @@ are engineering controls, not proof of correct or fair assessment.
 ## Current validation
 
 The council has run live on three free OpenRouter models against synthetic
-interviews. A development evaluation (`python -m tools.review_eval`) scores the
-council and each reviewer on nine synthetic cases labelled by the project author,
-not by an independent reviewer. Strict scores were close and the sample is tiny, so
-it shows no accuracy and no advantage of the council over one model. Failures
-occurred and are reported: free-model rate limits (HTTP 429) and rejected outputs
-produce partial reports, never invented conclusions. See
+interviews. The development evaluation (`python -m tools.review_eval`, design in
+[eval/README.md](eval/README.md)) uses 20 synthetic cases labelled separately by
+two people: they agreed on 18 (Cohen's kappa 0.85). The author's labels are the
+answer key. The scorer reports overclaims first, then underclaims, agreement and
+stability across runs. The live run against this key is partial because free
+models hit rate limits (HTTP 429), so there is no council score yet. Rejected
+outputs produce partial reports, never invented conclusions. See
 [the live test notes](docs/LIVE_REVIEW_TEST.md).
 
 Review family labels are configuration assertions, not verified independence.
@@ -122,11 +119,10 @@ For the Windows development PostgreSQL helper (expects PostgreSQL 17 installed):
 .\.venv\Scripts\python.exe -m tools.dev_postgres start
 ```
 
-The first retrieval setup downloads the local BGE embedding model and indexes the
-included two-study editorial corpus. It makes no LLM request:
+Download the local BGE embedding model once. It makes no LLM request:
 
 ```powershell
-.\.venv\Scripts\python.exe -m app.evidence.retrieval index
+.\.venv\Scripts\python.exe -m app.review.embedding download
 ```
 
 Then start the server:
@@ -141,8 +137,7 @@ Open [Interview Notebook](http://127.0.0.1:8000/notebook),
 [Review Council](http://127.0.0.1:8000/review) or
 [DebateBot](http://127.0.0.1:8000/). Create a local account and try the synthetic
 sample. The server uses cached embedding files and never downloads them at
-startup. Stop the API before reindexing the on-disk evidence store; use one
-worker with local Qdrant.
+startup.
 
 The notebook works without embedding setup. Expand **Import from Google Meet**
 and use **Try sample import** to exercise the queue without Google or model calls. For actual Meet imports,
@@ -181,19 +176,18 @@ app/                 Python application
   api/               Application factory and HTTP routers
   core/              Shared cache, paths and model configuration
   debate/            Persona conversations, scoring and critique
-  evidence/          Ingestion, retrieval, assessment and research agent
-  review/            Post-interview contracts, council, adapters and routes
+  review/            Post-interview contracts, retrieval, council, adapters and routes
   notebook/          Timestamped imports, editable notes, history and export
   integrations/      Google OAuth, native Meet reads and durable import jobs
   auth.py            Accounts and cookie sessions
   storage.py         Memory/PostgreSQL repositories and migration CLI
 frontend/            Local HTML, CSS and JavaScript; no CDN or build step
-tools/               CLI, evaluation, Claim CI and development commands
+tools/               CLI, evaluation and development commands
+eval/                Review evaluation cases, labels and design notes
 migrations/          Ordered PostgreSQL migrations
-corpus/              Cited editorial study summaries for Evidence Lab
 tests/               Python and frontend regression contracts
 docs/                Architecture, implementation plans and learning notes
-requirements/        Core, retrieval, storage and web-search dependency groups
+requirements/        Core, retrieval and storage dependency groups
 ```
 
 [Architecture and data flow](docs/ARCHITECTURE.md) ·
@@ -224,21 +218,16 @@ Run module entry points from the repository root:
 | --- | --- |
 | `tools.chat` | Interactive debate/critique CLI; uses API quota |
 | `tools.eval_findhole` | Original ten-case development evaluation; uses API quota |
-| `tools.live_smoke` | Opt-in live evidence/research smoke; uses API quota |
-| `app.evidence.retrieval search --query "hybrid retention" --offline` | Search the cached local index |
-| `app.evidence.ingestion examples/chunking_demo.md --source-id demo-fictional` | Inspect deterministic text chunks |
-| `tools.claimci` | Read-only artifact-based claim report |
-| `tools.claimci_collect` | Collect scoped local observations; offline by default |
+| `tools.review_eval --humans` | Agreement between labellers; no model request |
+| `tools.review_eval --report` | Score saved council runs; no model request |
 
-The original ten fallacy examples and two-study retrieval cases are development
-sets, not held-out accuracy estimates. See [Claim CI documentation](docs/CLAIM_CI.md)
-and [recorded development evaluations](eval_results/README.md).
+The ten fallacy examples and the 20 review cases are development sets, not
+held-out accuracy estimates.
 
 ## Container
 
 `Dockerfile` installs the complete dependency set, runs as uid 1000 (as Hugging Face
-Spaces does), downloads the local embedding model and indexes the study-summary
-corpus at build time, then starts one `app.main:app` worker on port 8080. `.env`,
+Spaces does), downloads the local embedding model at build time, then starts one `app.main:app` worker on port 8080. `.env`,
 `.data/` and observation artifacts are excluded from the image. The image builds and runs on a Hugging Face Docker Space (see the live demo
 above).
 

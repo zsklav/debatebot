@@ -14,124 +14,6 @@ class Element {
   replaceChildren() { this.children = []; this.value = ''; }
 }
 global.document = {createElement: tag => new Element(tag), getElementById: () => null};
-const {safeUrl, renderResult} = require('../frontend/evidence-lab.js');
-
-test('source URLs allow only credential-free HTTP(S)', () => {
-  for (const url of ['javascript:alert(1)', 'data:text/html,test', 'file:///tmp/test',
-                     'https://user:password@example.org', '/relative', null]) {
-    assert.equal(safeUrl(url), null);
-  }
-  assert.equal(safeUrl('https://example.org/study'), 'https://example.org/study');
-});
-
-test('untrusted result strings remain text and unsafe source URLs are omitted', () => {
-  const root = new Element('main');
-  renderResult({weakness: {severity: 7, weakest_claim: '<img src=x onerror=alert(1)>',
-    why_weak: 'A reason', the_attack: 'A question', how_to_defend: 'A repair'},
-    evidence: {verdict: 'supported', explanation: '<script>alert(1)</script>',
-      suggested_revision: 'A narrower claim', citations: [{relation: 'supports', quote: '<b>source</b>',
-        source: {title: 'Source', source_url: 'javascript:alert(1)'}}]}}, 'evidence', root);
-  assert.match(root.textContent, /<img src=x onerror=alert\(1\)>/);
-  assert.match(root.textContent, /<script>alert\(1\)<\/script>/);
-  const all = node => [node, ...node.children.flatMap(all)];
-  assert.equal(all(root).filter(node => node.tagName === 'a').length, 0);
-});
-
-test('partial research renders termination and inspected passages without assessment', () => {
-  const root = new Element('main');
-  renderResult({status: 'partial', termination_reason: 'step_limit', tool_calls: 4,
-    searches: 2, elapsed_seconds: 2, events: [], assessment: null,
-    read_passages: [{chunk_id: 'c1', text: 'Unassessed evidence'}]}, 'research', root);
-  assert.match(root.textContent, /partial results/);
-  assert.match(root.textContent, /not a factual verdict/);
-  assert.match(root.textContent, /Unassessed evidence/);
-  assert.doesNotMatch(root.textContent, /Evidence assessment/);
-});
-
-test('rerender replaces previous result instead of accumulating stale conclusions', () => {
-  const root = new Element('main');
-  root.append(new Element('old'));
-  renderResult({status: 'complete', termination_reason: 'finished', tool_calls: 0,
-    searches: 0, elapsed_seconds: 0, events: [], assessment: {
-      verdict: 'insufficient_evidence', explanation: 'No evidence',
-      suggested_revision: 'Provide sources', citations: []}}, 'research', root);
-  assert.equal(root.children.some(node => node.tagName === 'old'), false);
-  assert.match(root.textContent, /insufficient evidence/);
-  assert.match(root.textContent, /Research finished — evidence insufficient/);
-});
-
-test('completed runs remember their ID and reopening uses GET without generation', async () => {
-  const names = ['lab-form','lab-input','lab-mode','lab-submit','lab-status','lab-result',
-                 'lab-run-id','lab-reopen','lab-mode-help','lab-count'];
-  const nodes = Object.fromEntries(names.map(name => [name,new Element('div')]));
-  const previousGetter = document.getElementById;
-  document.getElementById = id => nodes[id] || null;
-  const saved = new Map();
-  global.localStorage = {getItem: key => saved.get(key), setItem: (key,value) => saved.set(key,value)};
-  const calls = [];
-  const result = {status:'partial',termination_reason:'step_limit',tool_calls:1,searches:1,
-                  elapsed_seconds:1,events:[],assessment:null,run_id:'saved-id',storage:'postgresql'};
-  global.fetch = async (url,options) => {
-    calls.push({url,options});
-    return {ok:true,json:async () => options ? result : {id:'saved-id',kind:'research',input_text:'Saved claim',result}};
-  };
-  try {
-    const {init} = require('../frontend/evidence-lab.js');
-    init(); nodes['lab-mode'].value='research'; nodes['lab-input'].value='Original claim';
-    await nodes['lab-form'].handlers.submit({preventDefault(){}});
-    assert.equal(saved.get('debatebot.run'),'saved-id');
-    assert.equal(nodes['lab-run-id'].value,'saved-id');
-    await nodes['lab-reopen'].handlers.click();
-    assert.equal(calls[1].url,'/api/runs/saved-id');
-    assert.equal(calls[1].options,undefined);
-    assert.equal(nodes['lab-input'].value,'Saved claim');
-    assert.match(nodes['lab-status'].textContent,/No new model call/);
-    assert.equal(nodes['lab-submit'].disabled,false);
-  } finally {
-    document.getElementById=previousGetter; delete global.localStorage; delete global.fetch;
-  }
-});
-
-test('web mode sends an explicit web source and shows provider errors clearly', async () => {
-  const names=['lab-form','lab-input','lab-mode','lab-submit','lab-status','lab-result','lab-run-id','lab-reopen','lab-mode-help','lab-count'];
-  const nodes=Object.fromEntries(names.map(id=>[id,new Element('div')]));
-  const previous=document.getElementById;
-  document.getElementById=id=>nodes[id]||null;
-  let request;
-  global.fetch=async (url,options)=>{request={url,options};return {ok:false,status:503,json:async()=>({code:'web_unavailable'})};};
-  try {
-    require('../frontend/evidence-lab.js').init();
-    nodes['lab-mode'].value='web_research';nodes['lab-input'].value='A public research claim';
-    await nodes['lab-form'].handlers.submit({preventDefault(){}});
-    assert.equal(request.url,'/api/research');
-    assert.equal(JSON.parse(request.options.body).source,'web');
-    assert.match(nodes['lab-status'].textContent,/Web search is unavailable/);
-    assert.equal(nodes['lab-input'].value,'A public research claim');
-  } finally {document.getElementById=previous;delete global.fetch;}
-});
-
-test('sign-out invalidates late private results from the old account', async () => {
-  const names=['lab-form','lab-input','lab-mode','lab-submit','lab-status','lab-result','lab-run-id','lab-reopen','lab-mode-help','lab-count'];
-  const nodes=Object.fromEntries(names.map(id=>[id,new Element('div')]));
-  const previous=document.getElementById;
-  document.getElementById=id=>nodes[id]||null;
-  const events={};
-  global.window={addEventListener:(name,handler)=>events[name]=handler};
-  let resolveRequest;
-  global.fetch=()=>new Promise(resolve=>{resolveRequest=resolve;});
-  try {
-    require('../frontend/evidence-lab.js').init();
-    nodes['lab-input'].value='Private old claim';nodes['lab-mode'].value='research';
-    const request=nodes['lab-form'].handlers.submit({preventDefault(){}});
-    events['debatebot:authchanged']({detail:{reset:true}});
-    resolveRequest({ok:true,json:async()=>({status:'complete',run_id:'old-private-id'})});
-    await request;
-    assert.equal(nodes['lab-result'].children.length,0);
-    assert.equal(nodes['lab-input'].value,'');
-    assert.equal(nodes['lab-run-id'].value,'');
-    assert.equal(nodes['lab-submit'].disabled,false);
-  } finally {document.getElementById=previous;delete global.window;delete global.fetch;}
-});
 
 test('login UI clears passwords and gates the private workspace', async () => {
   const names=['auth-form','auth-status','auth-user','auth-logout','app-workspace','auth-username','auth-password'];
@@ -200,21 +82,6 @@ test('debate blocks duplicate turns and preserves an unsent argument after failu
   assert.match(byId('turn-meta').textContent,/Offline/);
 });
 
-test('research activity keeps raw tool data inside collapsed disclosures', () => {
-  const root = new Element('main');
-  renderResult({status:'complete',termination_reason:'finished',tool_calls:1,searches:1,
-    elapsed_seconds:1,events:[{tool:'search_evidence',arguments:{query:'hybrid retention'},
-    output:{results:[{title:'A study',chunk_id:'c1'}]}}],assessment:null}, 'research', root);
-  const activity=root.children.find(node=>node.tagName==='details');
-  assert.ok(activity);
-  assert.ok(!activity.open);
-  assert.match(activity.textContent,/Search evidence/);
-  assert.match(activity.textContent,/hybrid retention/);
-  const debug=activity.children.find(node=>node.tagName==='details');
-  assert.ok(debug);
-  assert.ok(!debug.open);
-});
-
 test('workspace tabs support keyboard navigation without clearing draft input', () => {
   const vm=require('node:vm'), fs=require('node:fs');
   const nodes=new Map();
@@ -222,31 +89,17 @@ test('workspace tabs support keyboard navigation without clearing draft input', 
     addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(name,value){this.attributes[name]=value;},focus(){this.focused=true;},scrollIntoView(){}}); return nodes.get(id);};
   vm.runInNewContext(fs.readFileSync(require.resolve('../frontend/workspace-ui.js'),'utf8'),
     {document:{getElementById:get},window:{addEventListener(){}}});
-  get('tab-evidence').handlers.click();
+  get('tab-critique').handlers.click();
   assert.equal(get('view-debate').hidden,true);
-  assert.equal(get('view-evidence').hidden,false);
-  assert.equal(get('tab-evidence').attributes['aria-selected'],'true');
-  get('tab-evidence').handlers.keydown({key:'ArrowRight',preventDefault(){}});
-  assert.equal(get('tab-critique').focused,true);
   assert.equal(get('view-critique').hidden,false);
-  assert.equal(get('tab-evidence').tabIndex,-1);
-  get('tab-critique').handlers.keydown({key:'Home',preventDefault(){}});
+  assert.equal(get('tab-critique').attributes['aria-selected'],'true');
+  get('tab-critique').handlers.keydown({key:'ArrowRight',preventDefault(){}});
+  assert.equal(get('tab-debate').focused,true);
   assert.equal(get('view-debate').hidden,false);
-  assert.equal(get('lab-input').value,'draft');
-});
-
-test('local preflight abstention shows zero model calls and screened candidates', () => {
-  const root=new Element('main');
-  renderResult({status:'complete',termination_reason:'no_relevant_evidence',model_calls:0,
-    tool_calls:0,searches:1,elapsed_seconds:.1,candidate_count:0,inspected_count:0,
-    events:[{tool:'local_relevance_preflight',arguments:{query:'CEO not smart'},output:{}}],
-    assessment:{verdict:'insufficient_evidence',explanation:'No relevant local passages.',
-      suggested_revision:'Provide relevant sources.',citations:[],
-      relevance_screen:{rejected:3,warning:'May miss paraphrases.'}}},'research',root);
-  assert.match(root.textContent,/0 LLM calls; no web search/);
-  assert.match(root.textContent,/3 candidate passages excluded/);
-  assert.match(root.textContent,/evidence insufficient/);
-  assert.match(root.textContent,/Local relevance check/);
+  assert.equal(get('tab-critique').tabIndex,-1);
+  get('tab-debate').handlers.keydown({key:'End',preventDefault(){}});
+  assert.equal(get('view-critique').hidden,false);
+  assert.equal(get('standalone-arg').value,'draft');
 });
 
 test('chat formats headings, emphasis and lists without interpreting model HTML', () => {

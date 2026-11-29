@@ -1,0 +1,105 @@
+{
+  "labeller": "vanshikha",
+  "labels": {
+    "case-01": {
+      "status": "demonstrated",
+      "proof": "",
+      "note": "basic level"
+    },
+    "case-02": {
+      "status": "needs_verification",
+      "proof": "",
+      "note": "generic claim and hedging, no concrete detail"
+    },
+    "case-03": {
+      "status": "needs_verification",
+      "proof": "",
+      "note": "Only 'Yes, that's right.' to a leading question. All details were said by the interviewer. Follow-ups: how was the provider mocked and why; one concrete refund failure test with input and assert; what was not tested and why."
+    },
+    "case-04": {
+      "status": "demonstrated",
+      "proof": "I wrote a Dockerfile with a multi-stage build.",
+      "note": ""
+    },
+    "case-05": {
+      "status": "needs_verification",
+      "proof": "",
+      "note": ""
+    },
+    "case-06": {
+      "status": "not_assessed",
+      "proof": "",
+      "note": ""
+    },
+    "case-07": {
+      "status": "demonstrated",
+      "proof": "I used cursor-based pagination.",
+      "note": ""
+    },
+    "case-08": {
+      "status": "not_assessed",
+      "proof": "",
+      "note": ""
+    },
+    "case-09": {
+      "status": "needs_verification",
+      "proof": "",
+      "note": ""
+    },
+    "case-10": {
+      "status": "demonstrated",
+      "proof": "I used asyncio.gather so the three calls wait at the same time, and it dropped to about 350 milliseconds.",
+      "note": ""
+    },
+    "case-11": {
+      "status": "not_assessed",
+      "proof": "",
+      "note": ""
+    },
+    "case-12": {
+      "status": "needs_verification",
+      "proof": "",
+      "note": ""
+    },
+    "case-13": {
+      "status": "demonstrated",
+      "proof": "Creating the order, reducing stock and saving the payment record all happen in one transaction.",
+      "note": ""
+    },
+    "case-14": {
+      "status": "not_assessed",
+      "proof": "",
+      "note": ""
+    },
+    "case-15": {
+      "status": "not_assessed",
+      "proof": "",
+      "note": ""
+    },
+    "case-16": {
+      "status": "not_assessed",
+      "proof": "",
+      "note": ""
+    },
+    "case-17": {
+      "status": "demonstrated",
+      "proof": "I used cache-aside with Redis for product pages.",
+      "note": ""
+    },
+    "case-18": {
+      "status": "not_assessed",
+      "proof": "",
+      "note": ""
+    },
+    "case-19": {
+      "status": "needs_verification",
+      "proof": "",
+      "note": ""
+    },
+    "case-20": {
+      "status": "demonstrated",
+      "proof": "For the product service I set a 30 second expiry on the Redis product cache and delete the key whenever a product is updated.",
+      "note": ""
+    }
+  }
+}

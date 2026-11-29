@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#171614" />
   <title>DebateBot — Challenge your thinking</title>
   <link rel="icon" href="/static/debatebot-mark.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/evidence-lab.css?v=workspace2" />
+  <link rel="stylesheet" href="/static/workspace.css?v=workspace2" />
 </head>
 <body>
   <section id="file-open-notice" hidden>
@@ -78,7 +78,6 @@
         <div class="workspace-body">
           <div class="workspace-tabs" role="tablist" aria-label="Workspace tools">
             <button id="tab-debate" role="tab" aria-selected="true" aria-controls="view-debate" type="button">Chat</button>
-            <button id="tab-evidence" role="tab" aria-selected="false" aria-controls="view-evidence" tabindex="-1" type="button">Evidence Lab</button>
             <button id="tab-critique" role="tab" aria-selected="false" aria-controls="view-critique" tabindex="-1" type="button">Quick critique</button>
           </div>
 <section id="view-debate" class="workspace-section debate-room" role="tabpanel" aria-labelledby="tab-debate">
@@ -125,81 +124,6 @@
   <section id="hole-panel" class="hidden panel">
   </section>
 </section>
-<section id="view-evidence" class="workspace-section evidence-lab" role="tabpanel" aria-labelledby="tab-evidence" hidden>
-      <div class="section-heading">
-        <div>
-          <h2 id="lab-title">
-            Evidence Lab
-          </h2>
-        </div>
-      </div>
-      <div class="evidence-workbench"><div class="evidence-inputs">
-      <div class="lab-layout">
-        <div class="lab-composer">
-          <form id="lab-form">
-            <label for="lab-mode">
-              Mode
-            </label>
-            <select id="lab-mode">
-              <option value="evidence">
-                Find the hole + evidence (local)
-              </option>
-              <option value="research">
-                Research a claim (local corpus)
-              </option>
-              <option value="web_research">
-                Web research (public sources)
-              </option>
-            </select>
-            <p id="lab-mode-help" class="helper">
-              Identifies one weak claim, then assesses its factual support. Other claims are not checked.
-            </p>
-            <label for="lab-input">
-              Your claim
-            </label>
-            <textarea id="lab-input" rows="5" maxlength="4000" required placeholder="For example: A two-day hybrid schedule reduced quitting in the studied workforce."></textarea>
-            <div class="lab-actions">
-              <span id="lab-count">
-                0 / 4000
-              </span>
-              <button id="lab-submit" type="submit">
-                Analyze with evidence
-              </button>
-            </div>
-          </form>
-          <p id="lab-status" class="status-text" role="status" aria-live="polite">
-          </p>
-        </div>
-        <details class="scope-details">
-          <summary>Sources &amp; privacy · 2 local study summaries</summary>
-          <p><strong>Local research:</strong> Remote/hybrid-work summaries only. Other topics may have no evidence. Citations quote summaries, not the original papers.</p>
-          <p><strong>Web research:</strong> Queries go to external providers and public pages are read. Avoid confidential information. Availability and source quality vary.</p>
-          <p>Analysis uses API quota. Research activity appears after completion.</p>
-        </details>
-      </div>
-      <details class="saved-run">
-        <summary>
-          ↺
-          &nbsp;
-          Reopen a saved run
-        </summary>
-        <div class="saved-run-controls">
-          <div>
-            <label for="lab-run-id">
-              Saved run ID
-            </label>
-            <input id="lab-run-id" autocomplete="off" placeholder="Paste a run ID" />
-        </div>
-        <button id="lab-reopen" class="button-secondary" type="button">
-          Open saved result
-        </button>
-      </div>
-    </details>
-    </div>
-    <section id="lab-result" aria-label="Analysis results" hidden>
-    </section>
-    </div>
-  </section>
 <section id="view-critique" class="workspace-section quick-check" role="tabpanel" aria-labelledby="tab-critique" hidden>
   <div>
     <h2 id="quick-title">
@@ -228,7 +152,6 @@
   <script src="/static/workspace-ui.js?v=20261115f" defer></script>
   <script src="/static/message-format.js?v=20261115f" defer></script>
   <script src="/static/debate-ui.js?v=20261115f" defer></script>
-  <script src="/static/evidence-lab.js?v=20261115f" defer></script>
   <script src="/static/auth-ui.js?v=20261115f" defer></script>
 </body>
 </html>
