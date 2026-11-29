@@ -51,7 +51,7 @@ class ResumeText(BaseModel):
 
 class CodeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    repos: list[str] = Field(default_factory=list, max_length=2)
+    repos: list[str] = Field(default_factory=list, max_length=3)
     links: list[str] = Field(default_factory=list, max_length=3)
     claims: list[str] = Field(min_length=1, max_length=claims.MAX_CLAIMS)
 
