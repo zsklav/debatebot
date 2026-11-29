@@ -1,3 +1,12 @@
+# Stage 1: build the React interface into static files. Node is not in the final image.
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+# Stage 2: the Python app, which serves the built files from web/dist.
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -17,6 +26,7 @@ COPY --chown=user:user requirements/ requirements/
 RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=user:user . .
+COPY --from=web --chown=user:user /web/dist web/dist
 
 # The application never downloads models at runtime. Fetch the embedding model now;
 # the build fails here if the download fails.
