@@ -33,3 +33,31 @@ function message(detail: unknown, status: number): string {
   if (status === 401) return "Sign in to continue.";
   return "Request failed. Check the input limits and server setup.";
 }
+
+/** POST, then read newline-delimited JSON events as the server sends them. */
+export async function stream<T>(path: string, body: unknown, onEvent: (event: T) => void): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  } catch {
+    throw new ApiError("Could not reach the server.", 0);
+  }
+  if (!response.ok || !response.body) {
+    const data = await response.json().catch(() => ({}));
+    throw new ApiError(message(data.detail, response.status), response.status);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line) onEvent(JSON.parse(line) as T);
+    }
+    if (done) break;
+  }
+}

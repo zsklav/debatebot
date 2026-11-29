@@ -448,3 +448,18 @@ class ClaimCheckerTests(unittest.TestCase):
             models.assert_not_called()
         too_many = {**body, 'claims': ['Built a thing number %d for the team' % i for i in range(6)], 'consent_to_external_processing': True}
         self.assertEqual(self.client.post('/api/reviews/claims/check', json=too_many).status_code, 422)
+
+    def test_stream_sends_each_graph_step_then_the_report(self):
+        real = evaluate
+        with patch('app.review.routes.evaluate', side_effect=lambda *a, **k: real(*a, encoder=Encoder(), **k)):
+            response = self.client.post('/api/reviews/claims/demo/stream', json={})
+        lines = [json.loads(line) for line in response.text.splitlines()]
+        steps = [(e['step'], e['state']) for e in lines if e['type'] == 'step']
+        self.assertEqual(steps[:2], [('ingest', 'start'), ('ingest', 'end')])
+        self.assertIn(('follow_up', 'end'), steps)
+        self.assertEqual(lines[-1]['type'], 'result')
+        self.assertEqual(lines[-1]['report']['status'], 'complete')
+
+    def test_stream_rejects_missing_consent_before_streaming(self):
+        body = {'transcript': demo.CLAIM_TRANSCRIPT, 'resume': '', 'claims': ['Built a Redis caching layer for lookups']}
+        self.assertEqual(self.client.post('/api/reviews/claims/check/stream', json=body).status_code, 400)
