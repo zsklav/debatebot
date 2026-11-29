@@ -15,6 +15,8 @@ from collections import Counter
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
+import time
 
 from app.core.paths import ROOT
 from app.review.models import Criterion, ReviewInput
@@ -58,6 +60,42 @@ def kappa(a, b):
     return 1.0 if chance == 1 else round((observed - chance) / (1 - chance), 3)
 
 
+GENERIC = {"explain", "using", "interview", "evidence", "implemented", "and", "the", "of", "a", "an", "how",
+           "what", "were", "was", "why", "where", "it", "does", "do", "not", "with", "from", "used", "made",
+           "choices", "using", "mechanism", "trade-offs", "limitations", "correctly", "actual"}
+ACTION = re.compile(r"\bI (added|wrote|used|built|set|ran|lock|locked|implemented|created|made|delete|deleted|changed|load tested)\b")
+DOUBT = re.compile(r"\b(never|not|didn't|did not|teammate|planned|plan to|i think|not sure|copied|would)\b", re.I)
+
+
+def words(text):
+    return set(re.findall(r"[a-z][a-z0-9_.-]*", text.lower()))
+
+
+def baseline_rule(case):
+    """No-AI baseline: a fixed keyword rule. It sees only Candidate lines, like the council.
+
+    demonstrated: mentions the topic, uses a number, says "I <did something>", and has no doubt words.
+    needs_verification: mentions the topic at all. not_assessed: does not mention it.
+    Written after the cases existed, so it may score a little better than on new data.
+    """
+    lines = [line.split(":", 1)[1] for line in case["transcript"].splitlines() if line.startswith("Candidate:")]
+    said = " ".join(lines)
+    topic = words(case["criterion"]["label"] + " " + case["criterion"]["description"]) - GENERIC
+    stems = {w[:5] for w in topic if len(w) > 3}
+    mentions = any(w[:5] in stems for w in words(said) if len(w) > 3)
+    if mentions and re.search(r"\d", said) and ACTION.search(said) and not DOUBT.search(said):
+        return "demonstrated"
+    return "needs_verification" if mentions else "not_assessed"
+
+
+def median(values):
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return None
+    middle = len(values) // 2
+    return values[middle] if len(values) % 2 else round((values[middle - 1] + values[middle]) / 2, 2)
+
+
 def compare(key, predicted):
     """Score predictions against the key. Cases with no prediction are counted, not scored as wrong."""
     shared = sorted(case_id for case_id in key if predicted.get(case_id))
@@ -84,28 +122,43 @@ def outputs(report, criterion_id):
 
 
 def run_case(case, adapters, evaluate):
+    started = time.monotonic()
     report = evaluate(review_input(case), adapters)
     audit = report.get("audit") or {}
     failures = audit.get("failure_kinds", {})
+    tokens = [t for t in audit.get("reported_tokens", []) if isinstance(t, (int, float))]
     return {"status": report["status"], "outputs": outputs(report, case["criterion"]["id"]),
             "model_requests": audit.get("model_requests", 0), "failure_kinds": failures,
+            "seconds": round(time.monotonic() - started, 2), "tokens": sum(tokens) if tokens else None,
             "stopped": any(f" {code}" in " ".join(failures.values()) for code in STOP_CODES)}
 
 
-def report_text(saved, key):
+def system_lines(name, s):
+    lines = [f"  {name:<11} overclaim={len(s['overclaim'])} {s['overclaim'] or ''}",
+             f"  {'':<11} underclaim={len(s['underclaim'])} {s['underclaim'] or ''}",
+             f"  {'':<11} agree={s['agree']}/{s['scored']} kappa={s['kappa']} no_result={s['missing']}"]
+    for kind, count in s["confusion"].items():
+        if kind.split(" -> ")[0] != kind.split(" -> ")[1]:
+            lines.append(f"  {'':<11}   wrong: {kind} x{count}")
+    return lines
+
+
+def report_text(saved, key, cases=None):
     lines = ["Small development test (20 synthetic cases). Not an accuracy claim. A person still decides.", ""]
+    if cases:
+        lines.append("[no-AI baseline: keyword rule, 0 model calls]")
+        lines += system_lines("rule", compare(key, {c["id"]: baseline_rule(c) for c in cases}))
+        lines.append("")
     runs = saved.get("runs", {})
-    for run, cases in runs.items():
-        lines.append(f"[{run}]  model requests: {sum(c['model_requests'] for c in cases.values())}")
+    for run, run_cases in runs.items():
+        complete = [c for c in run_cases.values() if c.get("status") == "complete"]
+        lines.append(f"[{run}]  model requests: {sum(c['model_requests'] for c in run_cases.values())}; "
+                     f"complete councils: {len(complete)}/{len(run_cases)}; "
+                     f"median seconds per complete review: {median(c.get('seconds') for c in complete)}; "
+                     f"median tokens: {median(c.get('tokens') for c in complete)}")
         for system in SYSTEMS:
-            predicted = {case_id: c["outputs"][system] for case_id, c in cases.items()}
-            s = compare(key, predicted)
-            lines.append(f"  {system:<11} overclaim={len(s['overclaim'])} {s['overclaim'] or ''}")
-            lines.append(f"  {'':<11} underclaim={len(s['underclaim'])} {s['underclaim'] or ''}")
-            lines.append(f"  {'':<11} agree={s['agree']}/{s['scored']} kappa={s['kappa']} no_result={s['missing']}")
-            for kind, count in s["confusion"].items():
-                if kind.split(" -> ")[0] != kind.split(" -> ")[1]:
-                    lines.append(f"  {'':<11}   wrong: {kind} x{count}")
+            predicted = {case_id: c["outputs"][system] for case_id, c in run_cases.items()}
+            lines += system_lines(system, compare(key, predicted))
         lines.append("")
     if len(runs) >= 2:
         first, second = list(runs)[:2]
@@ -113,6 +166,27 @@ def report_text(saved, key):
                   and runs[first][c]["outputs"]["council"] and runs[second][c]["outputs"]["council"]]
         same = sum(runs[first][c]["outputs"]["council"] == runs[second][c]["outputs"]["council"] for c in shared)
         lines.append(f"Stability: council gave the same status in {same} of {len(shared)} cases across {first} and {second}.")
+    return "\n".join(lines)
+
+
+def meaning_check_text(cases, key):
+    """Stress test, 0 model calls: pretend the AI said 'demonstrated' and quoted every
+    Candidate answer. Would the meaning check warn? Good on wrong cases, bad on right ones."""
+    from app.review.evidence import prepare_transcript
+    from app.review.meaning import meaning_flags
+
+    caught, alarms = [], []
+    for case in cases:
+        sources = prepare_transcript(case["transcript"], case.get("resume", ""))
+        quotes = [{"source_id": s.id, "quote": s.text} for s in sources if s.speaker == "Candidate"]
+        finding = {"criterion_id": case["criterion"]["id"], "status": "demonstrated", "evidence": quotes}
+        flagged = bool(meaning_flags([finding], sources))
+        (alarms if key[case["id"]] == "demonstrated" else caught).append((case["id"], flagged))
+    lines = ["[meaning check stress test: every answer quoted as 'demonstrated', 0 model calls]",
+             f"  wrong 'demonstrated' warned: {sum(f for _, f in caught)}/{len(caught)}  "
+             f"missed: {[c for c, f in caught if not f]}",
+             f"  false alarms on real 'demonstrated': {sum(f for _, f in alarms)}/{len(alarms)}  "
+             f"{[c for c, f in alarms if f]}"]
     return "\n".join(lines)
 
 
@@ -147,7 +221,8 @@ def main(argv=None):
         print(humans_text(labels, KEY))
         return
     if args.report:
-        print(report_text(saved, key) if saved["runs"] else "No saved runs.")
+        print(report_text(saved, key, cases))
+        print(meaning_check_text(cases, key))
         return
     done = saved["runs"].setdefault(args.run, {})
     # Partial cases are run again: a missing reviewer is a provider failure, not an answer.
@@ -178,7 +253,7 @@ def main(argv=None):
             print("Stopped: provider limit or auth error. Wait, then run the same command again.")
             break
     print()
-    print(report_text(saved, key))
+    print(report_text(saved, key, cases))
 
 
 if __name__ == "__main__":

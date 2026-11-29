@@ -9,6 +9,7 @@ from typing import TypedDict
 
 from langgraph.graph import StateGraph, START, END
 from .evidence import prepare, retrieve
+from .meaning import meaning_flags
 from .models import (
     CouncilOutput,
     ReviewerOutput,
@@ -131,7 +132,8 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
     graph.add_edge("adjudicate", END)
     state = graph.compile().invoke({"sources":[], "selected":[], "reviews":[], "errors":[],
                                     "final":None, "history":[]}, config={"recursion_limit":8})
-    return {"status":"complete" if state["final"] else "partial", "demo":demo,
+    flags = meaning_flags((state["final"] or {}).get("findings"), state["selected"])
+    return {"status":"complete" if state["final"] else "partial", "demo":demo, "meaning_flags":flags,
             "criteria":criteria, "sources":[s.model_dump() for s in state["sources"]],
             "selected_source_ids":[s.id for s in state["selected"]],
             "reviews":state["reviews"], "final":state["final"], "errors":state["errors"],

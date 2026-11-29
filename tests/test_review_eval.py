@@ -47,3 +47,25 @@ class ReviewEvalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaselineAndMeaningTests(unittest.TestCase):
+    def test_keyword_baseline_needs_number_action_and_no_doubt(self):
+        case = {"criterion": {"label": "Docker", "description": "Explain how a service was containerized."},
+                "transcript": "Interviewer: Q?\nCandidate: I wrote a Dockerfile and the image went to 250 MB."}
+        self.assertEqual(review_eval.baseline_rule(case), "demonstrated")
+        case["transcript"] = "Interviewer: Q?\nCandidate: I never wrote a Dockerfile, but I used 2 images."
+        self.assertEqual(review_eval.baseline_rule(case), "needs_verification")
+        case["transcript"] = "Interviewer: So you wrote a Dockerfile?\nCandidate: Yes."
+        self.assertEqual(review_eval.baseline_rule(case), "not_assessed")
+
+    def test_meaning_check_warns_on_negated_quote_only(self):
+        from app.review.evidence import prepare_transcript
+        from app.review.meaning import meaning_flags
+        sources = prepare_transcript("Interviewer: Docker?\nCandidate: I have never written a Dockerfile. A teammate did it.")
+        source = next(s for s in sources if s.speaker == "Candidate")
+        finding = {"criterion_id": "docker", "status": "demonstrated",
+                   "evidence": [{"source_id": source.id, "quote": "written a Dockerfile"}]}
+        flags = meaning_flags([finding], sources)
+        self.assertEqual(flags[0]["reasons"], ["negation"])
+        self.assertEqual(meaning_flags([{**finding, "status": "needs_verification"}], sources), [])
