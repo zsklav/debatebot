@@ -46,8 +46,8 @@ export default function Editor({ record, digestModel, run, busy, onSaved, onDirt
           <input aria-label="Notebook title" className="field max-w-xl flex-1 text-base font-semibold" minLength={2} maxLength={100}
                  value={title} onChange={e => setTitle(e.target.value)} />
           <span className="text-xs text-muted">
-            {dirty ? "Unsaved changes" : record.storage === "memory" ? "Saved in memory only" : "Saved"} · revision {record.revision}
-            {provenance ? ` · ${provenance.provider === "demo" ? "sample import" : "Google Meet"}` : ""}
+            {dirty ? "Unsaved" : "Saved"} · v{record.revision}
+            {provenance ? ` · ${provenance.provider === "demo" ? "sample" : "Google Meet"}` : ""}
           </span>
         </div>
 
@@ -58,11 +58,11 @@ export default function Editor({ record, digestModel, run, busy, onSaved, onDirt
           return (
             <article key={note.id} className="card space-y-3 p-4">
               <p className="text-xs text-muted">Question {i + 1}</p>
-              <h3 className="whitespace-pre-wrap text-sm font-semibold">{question || "Answer without a question before it"}</h3>
-              {!group.answer_source_ids.length && <p className="text-xs text-muted">No candidate answer captured.</p>}
+              <h3 className="whitespace-pre-wrap text-sm font-semibold">{question || "—"}</h3>
+              {!group.answer_source_ids.length && <p className="text-xs text-muted">No answer</p>}
               <textarea aria-label={`Note for question ${i + 1}`} className="field" rows={3} maxLength={1200}
                         value={notes[note.id] ?? ""} onChange={e => setNotes(n => ({ ...n, [note.id]: e.target.value }))} />
-              <p className="text-xs text-muted">{edited ? "Your note" : "Exact excerpt from the answer"}</p>
+              {edited && <p className="text-xs text-muted">Edited</p>}
               <details className="group">
                 <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs text-muted hover:text-ink">
                   <ChevronRight size={13} className="transition-transform group-open:rotate-90" /> Sources ({note.source_ids.length})
@@ -80,7 +80,7 @@ export default function Editor({ record, digestModel, run, busy, onSaved, onDirt
             <Download size={15} /> Export
           </a>
           <a className={`btn-ghost ${dirty ? "pointer-events-none opacity-50" : ""}`} href={`/review?notebook=${encodeURIComponent(record.id)}`}>
-            <Scale size={15} /> Review this interview
+            <Scale size={15} /> Review
           </a>
         </div>
       </div>
@@ -88,7 +88,7 @@ export default function Editor({ record, digestModel, run, busy, onSaved, onDirt
       <aside className="space-y-4">
         <section className="card space-y-3 p-4">
           <h3 className="flex items-center gap-2 text-sm font-semibold"><Sparkles size={15} className="text-accent" /> AI notes</h3>
-          <p className="text-xs text-muted">{digestModel ? `${digestModel} · one model call, no retries` : "Needs a server model key. Your own notes work without it."}</p>
+          <p className="text-xs text-muted">{digestModel ?? "Not configured"}</p>
           {doc.ai_digest?.points.map(point => (
             <div key={point.source_id + point.text} className="rounded-md bg-page p-3">
               <p className="text-sm">{point.text}</p>
@@ -102,7 +102,7 @@ export default function Editor({ record, digestModel, run, busy, onSaved, onDirt
             <>
               <label className="flex items-start gap-2 text-xs text-muted">
                 <input type="checkbox" className="mt-0.5" checked={consent} onChange={e => setConsent(e.target.checked)} />
-                I may send the original transcript to this model.
+                Allow sending the transcript
               </label>
               <button className="btn-ghost w-full" disabled={busy || !consent || dirty} onClick={digest}><Sparkles size={15} /> Write AI notes</button>
             </>
@@ -119,7 +119,7 @@ export default function Editor({ record, digestModel, run, busy, onSaved, onDirt
               <div key={r.revision} className="text-xs">
                 <p className="font-medium">Revision {r.revision} · {new Date(r.created_at).toLocaleString()}</p>
                 {r.changes.map((c, i) => c.field === "created"
-                  ? <p key={i} className="text-muted">Created from confirmed sources.</p>
+                  ? <p key={i} className="text-muted">Created</p>
                   : <p key={i} className="mt-1 text-muted"><span className="text-ink">{c.field}:</span> {c.before || "(empty)"} → {c.after || "(empty)"}</p>)}
               </div>
             ))}

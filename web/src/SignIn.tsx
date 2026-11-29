@@ -36,7 +36,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
       <form onSubmit={submit} className="card w-full max-w-sm p-7">
         <img src="/logo.svg" alt="" className="mb-5 h-10 w-10" />
         <h1 className="text-xl font-semibold">Review Council</h1>
-        <p className="mb-6 mt-1 text-sm text-muted">Sign in to keep reports private.</p>
+        <div className="mb-6" />
         <label className="label" htmlFor="username">Username</label>
         <input id="username" className="field mb-4" autoComplete="username" required minLength={3} maxLength={40}
                pattern="[A-Za-z0-9_-]{3,40}" value={username} onChange={e => setUsername(e.target.value)} />
