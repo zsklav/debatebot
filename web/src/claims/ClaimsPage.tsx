@@ -12,7 +12,8 @@ const LOOK: Record<Status, { text: string; className: string; Icon: typeof Circl
   needs_verification: { text: "Needs proof", className: "text-warn", Icon: CircleHelp },
   not_assessed: { text: "Not discussed", className: "text-off", Icon: CircleDashed },
 };
-const STAGES = ["Resume", "Claims", "Code", "Interview", "Analysis", "Results"];
+// The Code stage appears only when the user turns on the GitHub check.
+const stagesFor = (withCode: boolean) => ["Resume", "Claims", ...(withCode ? ["Code"] : []), "Interview", "Analysis", "Results"];
 const CODE_LOOK: Record<CodeMatch["status"], { text: string; className: string }> = {
   in_code: { text: "In code", className: "text-good" },
   partial: { text: "Partly in code", className: "text-warn" },
@@ -35,7 +36,8 @@ type NodeState = "waiting" | "running" | "done" | "skipped";
 type Event = { type: "step"; step: string; state: "start" | "end"; ms?: number }
   | { type: "result"; report: Report } | { type: "error"; detail: string };
 
-const stage = (step: Step) => ({ resume: 0, parsing: 0, claims: 1, code: 2, scanning: 2, interview: 3, analysis: 4, results: 5 })[step];
+const stageName = (step: Step) => ({ resume: "Resume", parsing: "Resume", claims: "Claims", code: "Code", scanning: "Code",
+  interview: "Interview", analysis: "Analysis", results: "Results" })[step];
 const shortFile = (file?: string) => file?.split("/").slice(2).join("/") ?? "";
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const toBase64 = (file: File) => new Promise<string>((resolve, reject) => {
@@ -62,7 +64,9 @@ export default function ClaimsPage() {
   const [repoUrl, setRepoUrl] = useState("");
   const [links, setLinks] = useState<string[]>([]);
   const [code, setCode] = useState<CodeResult | null>(null);
+  const [withCode, setWithCode] = useState(false); // GitHub check is opt-in.
   const queue = useRef<Event[]>([]);
+  const stages = stagesFor(withCode);
 
   useEffect(() => {
     api<ReviewSettings>("/api/reviews/configuration").then(setSettings).catch(() => {});
@@ -136,7 +140,7 @@ export default function ClaimsPage() {
 
   function restart() {
     setStep("resume"); setResume(null); setClaims([]); setPicked([]); setTranscript(null); setSample(false);
-    setConsent(false); setReport(null); setError(""); setCode(null); setRepoUrl(""); setLinks([]);
+    setConsent(false); setReport(null); setError(""); setCode(null); setRepoUrl(""); setLinks([]); setWithCode(false);
     window.history.replaceState(null, "", "/check");
   }
 
@@ -150,7 +154,7 @@ export default function ClaimsPage() {
 
   return (
     <div className="mx-auto w-full max-w-5xl px-8 py-10">
-      <Stepper current={stage(step)} />
+      <Stepper stages={stages} current={stages.indexOf(stageName(step))} />
 
       <div className={step === "results" ? "mt-10" : "card mx-auto mt-10 max-w-2xl p-8"}>
         {step === "resume" && (
@@ -183,7 +187,16 @@ export default function ClaimsPage() {
               })}
             </div>
             <p className="mt-3 text-xs text-muted">{picked.length} of {maxClaims} selected</p>
-            <Nav back={restart} next={() => setStep("code")} disabled={!picked.length} label={`Check ${picked.length} claim${picked.length === 1 ? "" : "s"}`} />
+            <button role="switch" aria-checked={withCode} onClick={() => setWithCode(on => !on)}
+                    className="mt-6 flex w-full items-center gap-3 rounded-md border border-line px-4 py-3 text-left text-sm">
+              <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${withCode ? "bg-accent" : "bg-raised"}`}>
+                <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-ink transition-all ${withCode ? "left-4.5" : "left-0.5"}`} />
+              </span>
+              <CodeIcon size={15} className="text-muted" /> Also check GitHub
+              {repoUrl && <span className="ml-auto truncate text-xs text-muted">{repoUrl.replace("https://github.com/", "")}</span>}
+            </button>
+            <Nav back={restart} next={() => setStep(withCode ? "code" : "interview")} disabled={!picked.length}
+                 label={`Check ${picked.length} claim${picked.length === 1 ? "" : "s"}`} />
           </Screen>
         )}
 
@@ -201,7 +214,6 @@ export default function ClaimsPage() {
               <button onClick={() => setStep("claims")} className="flex items-center gap-1.5 text-sm text-muted hover:text-ink"><ArrowLeft size={15} /> Back</button>
               {!code ? (
                 <span className="ml-auto flex gap-2">
-                  <button className="btn-ghost" onClick={() => setStep("interview")}>Skip</button>
                   <button className="btn-primary px-5" disabled={!repoUrl.trim() && !links.length} onClick={scanCode}>
                     <CodeIcon size={15} /> Check code
                   </button>
@@ -231,7 +243,7 @@ export default function ClaimsPage() {
                   <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> Send to AI models
                 </label>
               : settings && <p className="mt-5 text-sm text-muted">Live analysis is off on this server. Use the sample files.</p>)}
-            <Nav back={() => setStep("code")} next={analyse} label="Analyze"
+            <Nav back={() => setStep(withCode ? "code" : "claims")} next={analyse} label="Analyze"
                  disabled={!transcript || (!sample && (!live || !consent))} />
           </Screen>
         )}
@@ -250,10 +262,10 @@ export default function ClaimsPage() {
   );
 }
 
-function Stepper({ current }: { current: number }) {
+function Stepper({ stages, current }: { stages: string[]; current: number }) {
   return (
     <ol className="mx-auto flex max-w-2xl items-center">
-      {STAGES.map((name, i) => (
+      {stages.map((name, i) => (
         <li key={name} className="flex flex-1 items-center last:flex-none">
           <span className="flex flex-col items-center gap-1.5">
             <span className={`grid h-7 w-7 place-items-center rounded-full text-xs font-medium ${
@@ -262,7 +274,7 @@ function Stepper({ current }: { current: number }) {
             </span>
             <span className={`text-xs ${i <= current ? "text-ink" : "text-muted"}`}>{name}</span>
           </span>
-          {i < STAGES.length - 1 && <span className={`mx-2 mb-5 h-px flex-1 ${i < current ? "bg-accent" : "bg-line"}`} />}
+          {i < stages.length - 1 && <span className={`mx-2 mb-5 h-px flex-1 ${i < current ? "bg-accent" : "bg-line"}`} />}
         </li>
       ))}
     </ol>
