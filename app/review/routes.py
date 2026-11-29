@@ -1,13 +1,13 @@
 """Account-scoped review endpoints. Demo outputs never masquerade as live models."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from queue import Queue
 from threading import Lock, Thread
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -54,6 +54,36 @@ class CodeRequest(BaseModel):
     repos: list[str] = Field(default_factory=list, max_length=3)
     links: list[str] = Field(default_factory=list, max_length=3)
     claims: list[str] = Field(min_length=1, max_length=claims.MAX_CLAIMS)
+
+
+class CodeMatch(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    claim: str = Field(max_length=300)
+    status: Literal["in_code", "partial", "readme_only", "not_found"]
+    file: str | None = Field(default=None, max_length=300)
+    line_number: int | None = None
+    line: str | None = Field(default=None, max_length=200)
+
+
+class CodeSaved(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    repos: list[dict] = Field(default_factory=list, max_length=3)
+    claims: list[CodeMatch] = Field(default_factory=list, max_length=claims.MAX_CLAIMS)
+    links: list[dict] = Field(default_factory=list, max_length=3)
+    demo: bool = False
+
+
+class SaveCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    run_id: str = Field(min_length=1, max_length=64)
+    candidate_name: str = Field(min_length=1, max_length=80)
+    code: CodeSaved | None = None
+
+
+def retention_days():
+    """CLAIM_RETENTION_DAYS: how long saved checks are kept (1-365, default 30)."""
+    value = os.environ.get("CLAIM_RETENTION_DAYS", "30").strip()
+    return int(value) if value.isdigit() and 1 <= int(value) <= 365 else 30
 
 
 class PartialReview(RuntimeError):
@@ -269,6 +299,49 @@ def build_router(repository, require_user):
         return {"repos": [{**demo.SAMPLE_REPO, "files_scanned": len(files)}],
                 "claims": code_evidence.match_claims(claims.extract_claims(demo.CLAIM_RESUME), files),
                 "links": demo.SAMPLE_LINKS, "demo": True}
+
+    # Saved claim checks: one record per check, grouped by candidate, deleted after the retention period.
+
+    @routes.post("/claims/save")
+    def save_check(body: SaveCheck, owner=Depends(require_user)):
+        record = repository.get_run(body.run_id, owner_id=owner)
+        if not record or record["kind"] != KIND:
+            raise HTTPException(404, "Report not found")
+        report = record["result"]
+        claim_texts = [c["description"] for c in report["criteria"]]
+        findings = (report.get("final") or {}).get("findings", [])
+        code = body.code.model_dump() if body.code else None
+        matches = [m for m in (code or {}).get("claims", []) if m["claim"] in claim_texts]
+        now = datetime.now(timezone.utc)
+        check = {"id": str(uuid4()), "run_id": body.run_id, "transcript": record["input_text"],
+                 "resume_text": "\n".join(s["text"] for s in report["sources"] if s["kind"] == "resume"),
+                 "claims": claim_texts, "code": code, "demo": bool(report.get("demo")),
+                 "interview_backed": sum(f["status"] == "demonstrated" for f in findings), "interview_total": len(claim_texts),
+                 "code_found": sum(m["status"] == "in_code" for m in matches) if code else None,
+                 "code_total": len(claim_texts) if code else None,
+                 "expires_at": now + timedelta(days=retention_days())}
+        return repository.save_claim_check(check, body.candidate_name, owner)
+
+    @routes.get("/claims/history")
+    def history(owner=Depends(require_user)):
+        return {"checks": repository.list_claim_checks(owner, datetime.now(timezone.utc)), "retention_days": retention_days()}
+
+    @routes.get("/claims/history/{check_id}")
+    def open_check(check_id: UUID, owner=Depends(require_user)):
+        check = repository.get_claim_check(str(check_id), owner, datetime.now(timezone.utc))
+        record = check and repository.get_run(check["run_id"], owner_id=owner)
+        if not check or not record:
+            raise HTTPException(404, "Check not found")
+        return {"check": check, "report": record["result"]}
+
+    @routes.delete("/claims/history/{check_id}")
+    def delete_check(check_id: UUID, owner=Depends(require_user)):
+        run_id = repository.delete_claim_check(str(check_id), owner)
+        if run_id is None:
+            raise HTTPException(404, "Check not found")
+        repository.delete_run(run_id, KIND, owner_id=owner)  # The report goes with it.
+        cache.discard(lambda result: result.get("run_id") == run_id)
+        return {"deleted": str(check_id)}
 
     @routes.get("/{run_id}")
     def reopen(run_id: str, owner=Depends(require_user)):

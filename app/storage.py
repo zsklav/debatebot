@@ -6,9 +6,25 @@ from datetime import datetime, timezone
 import os
 from app.core.paths import MIGRATIONS, ROOT
 from threading import RLock
+from uuid import uuid4
 
 from app.core.persistence import SessionConflict, StorageUnavailable, jsonb
 from app.integrations.persistence import MemoryIntegrationRepository, PostgresIntegrationRepository
+
+
+def _iso(value):
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def claim_check_summary(row, candidate_name):
+    return {"id": str(row["id"]), "candidate": candidate_name, "created_at": _iso(row["created_at"]),
+            "expires_at": _iso(row["expires_at"]), "run_id": row["run_id"], "demo": row["demo"],
+            "interview": {"backed": row["interview_backed"], "total": row["interview_total"]},
+            "code": None if row["code_total"] is None else {"found": row["code_found"], "total": row["code_total"]}}
+
+
+def claim_check_record(row, candidate_name):
+    return {**claim_check_summary(row, candidate_name), "claims": deepcopy(row["claims"]), "code_result": deepcopy(row["code"])}
 
 
 def notebook_record(row, mode):
@@ -29,6 +45,7 @@ class MemoryRepository(MemoryIntegrationRepository):
 
     def __init__(self):
         self.runs = {}
+        self.candidates, self.claim_checks = {}, {}
         self.users, self.tokens = {}, {}
         self.notebooks, self.notebook_edits = {}, {}
         self.google_connections, self.meet_import_jobs = {}, {}
@@ -60,6 +77,49 @@ class MemoryRepository(MemoryIntegrationRepository):
                 return None
             row["result"].setdefault("corrections", []).append(deepcopy(correction))
             return deepcopy(row["result"])
+
+    # Saved claim checks: one candidate per (owner, name), checks expire at expires_at.
+
+    def save_claim_check(self, check, candidate_name, owner_id):
+        with self.lock:
+            candidate = next((c for c in self.candidates.values() if c["owner_id"] == owner_id and c["name"] == candidate_name), None)
+            if candidate is None:
+                candidate = {"id": str(uuid4()), "owner_id": owner_id, "name": candidate_name}
+                self.candidates[candidate["id"]] = candidate
+            row = {**deepcopy(check), "candidate_id": candidate["id"], "owner_id": owner_id,
+                   "created_at": datetime.now(timezone.utc).isoformat()}
+            self.claim_checks[row["id"]] = row
+            return claim_check_record(row, candidate["name"])
+
+    def list_claim_checks(self, owner_id, now):
+        with self.lock:
+            self._purge_claim_checks(now)
+            rows = sorted((r for r in self.claim_checks.values() if r["owner_id"] == owner_id), key=lambda r: r["created_at"], reverse=True)
+            return [claim_check_summary(r, self.candidates[r["candidate_id"]]["name"]) for r in rows[:50]]
+
+    def get_claim_check(self, check_id, owner_id, now):
+        with self.lock:
+            self._purge_claim_checks(now)
+            row = self.claim_checks.get(check_id)
+            if not row or row["owner_id"] != owner_id:
+                return None
+            return claim_check_record(row, self.candidates[row["candidate_id"]]["name"])
+
+    def delete_claim_check(self, check_id, owner_id):
+        """Delete one check (and its candidate, if no checks remain). Returns its run_id, or None."""
+        with self.lock:
+            row = self.claim_checks.get(check_id)
+            if not row or row["owner_id"] != owner_id:
+                return None
+            del self.claim_checks[check_id]
+            if not any(r["candidate_id"] == row["candidate_id"] for r in self.claim_checks.values()):
+                self.candidates.pop(row["candidate_id"], None)
+            return row["run_id"]
+
+    def _purge_claim_checks(self, now):
+        for check_id in [k for k, r in self.claim_checks.items() if r["expires_at"] <= now]:
+            run_id = self.claim_checks.pop(check_id)["run_id"]
+            self.runs.pop(run_id, None)
 
     def create_user(self, user_id, username, password_hash):
         with self.lock:
@@ -177,6 +237,56 @@ class PostgresRepository(PostgresIntegrationRepository):
             "WHERE id=%s AND kind=%s AND owner_id IS NOT DISTINCT FROM %s RETURNING result",
             (jsonb(correction), run_id, kind, owner_id)).fetchone())
         return row["result"] if row else None
+
+    def save_claim_check(self, check, candidate_name, owner_id):
+        def work(conn):
+            # Insert-or-reuse the candidate and add the check in one transaction.
+            candidate = conn.execute(
+                "INSERT INTO candidates(id,owner_id,name) VALUES (%s,%s,%s) "
+                "ON CONFLICT (owner_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id",
+                (str(uuid4()), owner_id, candidate_name)).fetchone()["id"]
+            return conn.execute(
+                "INSERT INTO claim_checks(id,candidate_id,owner_id,run_id,resume_text,transcript,claims,code,"
+                "interview_backed,interview_total,code_found,code_total,demo,expires_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                (check["id"], candidate, owner_id, check["run_id"], check["resume_text"], check["transcript"],
+                 jsonb(check["claims"]), jsonb(check["code"]) if check["code"] is not None else None,
+                 check["interview_backed"], check["interview_total"], check["code_found"], check["code_total"],
+                 check["demo"], check["expires_at"])).fetchone()
+        return claim_check_record(self._execute(work), candidate_name)
+
+    def _purge_claim_checks(self, conn, now):
+        runs = [r["run_id"] for r in conn.execute("DELETE FROM claim_checks WHERE expires_at <= %s RETURNING run_id", (now,)).fetchall()]
+        if runs:
+            conn.execute("DELETE FROM analysis_runs WHERE id = ANY(%s)", (runs,))
+        conn.execute("DELETE FROM candidates c WHERE NOT EXISTS (SELECT 1 FROM claim_checks k WHERE k.candidate_id=c.id)")
+
+    def list_claim_checks(self, owner_id, now):
+        def work(conn):
+            self._purge_claim_checks(conn, now)
+            return conn.execute(
+                "SELECT k.*, c.name FROM claim_checks k JOIN candidates c ON c.id=k.candidate_id "
+                "WHERE k.owner_id=%s ORDER BY k.created_at DESC LIMIT 50", (owner_id,)).fetchall()
+        return [claim_check_summary(row, row["name"]) for row in self._execute(work)]
+
+    def get_claim_check(self, check_id, owner_id, now):
+        def work(conn):
+            self._purge_claim_checks(conn, now)
+            return conn.execute(
+                "SELECT k.*, c.name FROM claim_checks k JOIN candidates c ON c.id=k.candidate_id "
+                "WHERE k.id=%s AND k.owner_id=%s", (check_id, owner_id)).fetchone()
+        row = self._execute(work)
+        return claim_check_record(row, row["name"]) if row else None
+
+    def delete_claim_check(self, check_id, owner_id):
+        def work(conn):
+            row = conn.execute("DELETE FROM claim_checks WHERE id=%s AND owner_id=%s RETURNING run_id, candidate_id",
+                               (check_id, owner_id)).fetchone()
+            if row:
+                conn.execute("DELETE FROM candidates c WHERE c.id=%s AND NOT EXISTS "
+                             "(SELECT 1 FROM claim_checks k WHERE k.candidate_id=c.id)", (row["candidate_id"],))
+            return row["run_id"] if row else None
+        return self._execute(work)
 
     def create_user(self, user_id, username, password_hash):
         return self._execute(lambda conn: conn.execute(

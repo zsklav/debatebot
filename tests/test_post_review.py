@@ -480,3 +480,37 @@ class JudgeCannotOverruleAgreementTests(unittest.TestCase):
         self.assertEqual(finding.evidence[0].quote, 'I used Redis')  # The reviewer with more evidence is kept.
         self.assertEqual(changed[0]['reason'], 'judge overruled two agreeing reviewers')
         validate_adjudication(judged, reviews)
+
+
+class SavedChecksTests(unittest.TestCase):
+    def setUp(self):
+        self.repository = MemoryRepository()
+        app = FastAPI()
+        def owner(request: Request):
+            return request.headers.get('x-test-owner', 'alice')
+        app.include_router(build_router(self.repository, owner))
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+    def test_save_list_open_and_delete_a_check_with_code_results(self):
+        real = evaluate
+        with patch('app.review.routes.evaluate', side_effect=lambda *a, **k: real(*a, encoder=Encoder(), **k)):
+            report = self.client.post('/api/reviews/claims/demo', json={}).json()
+        code = self.client.post('/api/reviews/claims/code/sample', json={}).json()
+        saved = self.client.post('/api/reviews/claims/save', json={'run_id': report['run_id'], 'candidate_name': 'Asha Rao', 'code': code}).json()
+        self.assertEqual(saved['interview'], {'backed': 2, 'total': 4})
+        self.assertEqual(saved['code'], {'found': 2, 'total': 4})  # Only "in code" counts as found.
+        self.assertIn('Built a Redis caching layer', saved['claims'][0])
+        listed = self.client.get('/api/reviews/claims/history').json()
+        self.assertEqual([c['candidate'] for c in listed['checks']], ['Asha Rao'])
+        self.assertEqual(listed['retention_days'], 30)
+        opened = self.client.get(f"/api/reviews/claims/history/{saved['id']}").json()
+        self.assertEqual(opened['report']['run_id'], report['run_id'])
+        self.assertEqual(len(opened['check']['code_result']['claims']), 4)
+        self.assertEqual(self.client.get(f"/api/reviews/claims/history/{saved['id']}", headers={'x-test-owner': 'bob'}).status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/reviews/claims/history/{saved['id']}").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/reviews/{report['run_id']}").status_code, 404)  # Report deleted with it.
+
+    def test_cannot_save_someone_elses_report(self):
+        self.repository.save_run('r1', 'post_interview_review', 't', {'criteria': [], 'sources': []}, owner_id='bob')
+        self.assertEqual(self.client.post('/api/reviews/claims/save', json={'run_id': 'r1', 'candidate_name': 'X'}).status_code, 404)
