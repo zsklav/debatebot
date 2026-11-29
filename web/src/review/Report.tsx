@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronRight, Quote, Trash2, TriangleAlert, UserCheck } from "lucide-react";
 import type { Finding, Report as ReportData, Source, Status } from "../types";
 import StatusPill, { STATUSES, statusText } from "./Status";
+import HowItWorked, { FollowUps } from "./HowItWorked";
 
 // Every model string is rendered as React text, so model output can never become HTML.
 
@@ -38,6 +39,8 @@ export default function Report({ report, onCorrect, onDelete }: Props) {
           </div>
         </>
       )}
+      <FollowUps report={report} />
+      <HowItWorked report={report} />
 
       <Section title={`Reviewer assessments (${report.reviews.length})`}>
         {report.reviews.map(review => (

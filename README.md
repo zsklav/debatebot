@@ -18,8 +18,9 @@ PostgreSQL**.
 | 1. Import | Paste a transcript, or import VTT / Meet JSON in the Notebook | 0 |
 | 2. Pick a role | Choose a preset (backend, frontend, ML) or write up to 3 skills | 0 |
 | 3. Preview | See the exact transcript pieces that will be sent | 0 |
-| 4. Review | Local retrieval picks evidence; two reviewers assess it; a judge reconciles | up to 3 |
-| 5. Report | Each skill: status, exact quotes, agreement. A person makes every decision | 0 |
+| 4. Review | Hybrid search (dense + BM25) picks evidence; a LangGraph run sends it to two reviewers, then a judge | up to 3 |
+| 5. Follow-ups | Only for skills that need verification: questions for the next round, each tied to a quote | 0 or 1 |
+| 6. Report | Each skill: status, exact quotes, agreement. A person makes every decision | 0 |
 
 Every quote must appear word for word in a candidate answer, or the report rejects
 it. The tool never recommends hiring or ranks people.
@@ -159,7 +160,7 @@ Initial providers are Groq and OpenRouter. All three routes must declare distinc
 models and families; separate API keys alone do not establish diversity. Restart
 the server after changing settings.
 
-A new live run uses **at most three model requests**, with no automatic retry or
+A new live run uses **at most four model requests** (the fourth only when a skill needs verification), with no automatic retry or
 provider fallback. Complete identical requests are reused for ten minutes within
 one account and configuration. Partial reports remain partial and are not cached
 as successful assessments. Source preview requires no model call; live processing

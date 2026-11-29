@@ -66,6 +66,11 @@ def tokens(text):
 
 def bm25_rank(query, texts, ids, k1=1.5, b=0.75):
     """Rank documents by BM25 word match. Only documents sharing a word are returned."""
+    return [source_id for source_id, _ in bm25_scores(query, texts, ids, k1, b)]
+
+
+def bm25_scores(query, texts, ids, k1=1.5, b=0.75):
+    """(id, score) pairs, best first. BM25 rewards rare query words that appear in short answers."""
     docs = [tokens(t) for t in texts]
     if not docs:
         return []
@@ -81,8 +86,8 @@ def bm25_rank(query, texts, ids, k1=1.5, b=0.75):
                 idf = math.log(1 + (len(docs) - df[term] + 0.5) / (df[term] + 0.5))
                 score += idf * count * (k1 + 1) / (count + k1 * (1 - b + b * len(doc) / average))
         if score > 0:
-            scores.append((score, source_id))
-    return [source_id for _, source_id in sorted(scores, key=lambda x: -x[0])]
+            scores.append((source_id, round(score, 3)))
+    return sorted(scores, key=lambda x: -x[1])
 
 
 def fuse(rankings, k=RRF_K):
@@ -103,8 +108,12 @@ def _with_question(sources, index):
     return sources[index].text
 
 
-def retrieve(payload, sources, encoder=None):
-    """A new in-memory collection per invocation: no other account's vectors."""
+def retrieve(payload, sources, encoder=None, trace=None):
+    """A new in-memory collection per invocation: no other account's vectors.
+
+    If trace is a dict, it is filled with what each ranker found, so the report can
+    show how the evidence was chosen. Scores are for display, not probabilities.
+    """
     from qdrant_client import QdrantClient, models
     # Encoder reuse is serialized, like the existing local-evidence baseline.
     with _lock:
@@ -137,9 +146,16 @@ def retrieve(payload, sources, encoder=None):
                 # find exact terms like "Redis" that embeddings can rank too low.
                 dense = client.query_points("review", query=encoder.query(query),
                                             limit=min(len(documents), CANDIDATES), with_payload=True).points
-                ranked = fuse([[hit.payload["id"] for hit in dense], bm25_rank(query, texts, ids)[:CANDIDATES]])
+                words = bm25_scores(query, texts, ids)[:CANDIDATES]
+                ranked = fuse([[hit.payload["id"] for hit in dense], [source_id for source_id, _ in words]])
                 for source_id in ranked[:PER_CRITERION]:
                     selected[source_id] = by_id[source_id]
+                if trace is not None:
+                    trace.setdefault("criteria", []).append({
+                        "criterion_id": criterion.id, "query": query,
+                        "dense": [{"id": hit.payload["id"], "score": round(hit.score, 3)} for hit in dense[:5]],
+                        "words": [{"id": source_id, "score": score} for source_id, score in words[:5]],
+                        "fused": ranked[:5], "kept": ranked[:PER_CRITERION]})
             # A terse answer needs its question for interpretation. Questions
             # provide context but cannot themselves prove candidate competency.
             candidates = list(selected.values())
@@ -154,6 +170,10 @@ def retrieve(payload, sources, encoder=None):
             for source in sources:
                 if source.kind == "resume" and len(selected) < 13:
                     selected[source.id] = source
-            return list(selected.values())[:13]
+            chosen = list(selected.values())[:13]
+            if trace is not None:
+                trace.update(indexed=len(documents), embedding_model=getattr(encoder, "model_name", type(encoder).__name__),
+                             added_context=[s.id for s in chosen if s.speaker != "Candidate"], method=RETRIEVAL)
+            return chosen
         finally:
             client.close()

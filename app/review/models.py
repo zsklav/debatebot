@@ -128,3 +128,28 @@ def validate_adjudication(result, reviews):
             raise ValueError("Unresolved disagreement cannot be labelled agreement")
         if finding.resolution == "unresolved" and finding.status == "demonstrated":
             raise ValueError("Unresolved findings cannot establish demonstration")
+
+
+class FollowUp(StrictModel):
+    criterion_id: str
+    question: str = Field(min_length=10, max_length=300)
+    source_id: str = Field(min_length=1, max_length=80)
+    quote: str = Field(min_length=1, max_length=600)
+
+
+class FollowUpOutput(StrictModel):
+    questions: list[FollowUp] = Field(min_length=1, max_length=9)
+
+
+def validate_followups(output, open_criteria, allowed_sources):
+    """Each question must target a skill that needs verification and quote the exact Candidate words it builds on."""
+    per_criterion = {}
+    for item in output.questions:
+        if item.criterion_id not in open_criteria:
+            raise ValueError("Follow-up questions may only target skills that need verification")
+        per_criterion[item.criterion_id] = per_criterion.get(item.criterion_id, 0) + 1
+        if per_criterion[item.criterion_id] > 3:
+            raise ValueError("At most three follow-up questions per skill")
+        source = allowed_sources.get(item.source_id)
+        if source is None or source.kind != "transcript" or source.speaker != "Candidate" or item.quote not in source.text:
+            raise ValueError("Follow-up questions must quote supplied candidate answers exactly")

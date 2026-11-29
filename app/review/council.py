@@ -12,7 +12,9 @@ from .evidence import RETRIEVAL, prepare, retrieve
 from .meaning import meaning_flags
 from .models import (
     CouncilOutput,
+    FollowUpOutput,
     ReviewerOutput,
+    validate_followups,
     settle_resolution,
     validate_adjudication,
     validate_findings,
@@ -34,12 +36,26 @@ concise. Do not identify yourself or your provider. Return only schema-valid JSO
 """
 
 
+FOLLOW_UP_TASK = """
+Write follow-up questions for the NEXT interview round, so a human interviewer can
+verify each listed skill. For each skill, write at most three short, job-related
+questions that ask for concrete detail the candidate has not yet given. Each question
+must build on one exact quote from a Candidate source, given with its source ID.
+No personal, demographic or trick questions. Do not judge the candidate.
+"""
+
+# Display names for the graph steps, in order. The report shows each step's outcome.
+STEPS = [("ingest", "Split transcript"), ("retrieve", "Hybrid search"), ("reviewers", "Two reviewers"),
+         ("adjudicate", "Judge"), ("follow_up", "Follow-up questions")]
+
+
 class State(TypedDict):
     sources: list
     selected: list
     reviews: list
     errors: list
     final: dict | None
+    follow_ups: list | None
     history: list
 
 
@@ -52,6 +68,24 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
 
     failure_kinds = {}
     adjusted = []  # Criteria whose resolution label was set by code, not by the judge.
+    timings = {}  # Graph step -> milliseconds, for the "how it worked" view.
+    retrieval_trace = {}
+    quote_checks = []  # One row per model output: did its quotes pass the code check?
+    follow_up_enabled = len(adapters) > 3  # A fourth adapter means follow-up questions are allowed.
+
+    def timed(name, node):
+        def run(state):
+            begun = time.monotonic()
+            try:
+                return node(state)
+            finally:
+                timings[name] = round((time.monotonic() - begun) * 1000)
+        return run
+
+    def check(who, output=None, error=None):
+        quotes = sum(len(f.evidence) for f in getattr(output, "findings", [])) if output else 0
+        quote_checks.append({"who": who, "passed": error is None, "quotes": quotes,
+                             "detail": failure_kind(error) if error is not None else "all quotes found word for word"})
 
     def failure_kind(error):
         # Type names and HTTP status only; never message text, which could hold prompts or keys.
@@ -76,7 +110,7 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
         return {"sources":prepare(payload), "history":["ingest"]}
 
     def evidence(state):
-        selected = retrieve(payload, state["sources"], encoder)
+        selected = retrieve(payload, state["sources"], encoder, trace=retrieval_trace)
         return {"selected":selected, "history":[*state["history"], "retrieve"]}
 
     def run_reviewers(state):
@@ -87,12 +121,15 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
         def run(index):
             try:
                 output = read_output(adapters[index], ReviewerOutput, messages, state["selected"])
-                return {"reviewer_id":f"Reviewer {index + 1}", **output.model_dump()}, None
+                return {"reviewer_id":f"Reviewer {index + 1}", **output.model_dump()}, None, output
             except Exception as error:
                 failure_kinds[f"reviewer_{index + 1}"] = failure_kind(error)
-                return None, f"reviewer_{index + 1}_request_or_validation_failed"
+                return None, f"reviewer_{index + 1}_request_or_validation_failed", error
         with ThreadPoolExecutor(max_workers=2) as executor:
-            results = list(executor.map(run, (0, 1)))
+            outcomes = list(executor.map(run, (0, 1)))
+        for index, (_, error, detail) in enumerate(outcomes):
+            check(f"Reviewer {index + 1}", None if error else detail, detail if error else None)
+        results = [(result, error) for result, error, _ in outcomes]
         return {"reviews":[result for result, _ in results if result],
                 "errors":[error for _, error in results if error],
                 "history":[*state["history"], "reviewers", "validate_reviews"]}
@@ -113,27 +150,78 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
             output = read_output(adapters[2], CouncilOutput, messages, state["selected"])
             adjusted.extend(settle_resolution(output, state["reviews"]))
             validate_adjudication(output, state["reviews"])  # Safety net after the code-derived label.
+            check("Judge", output)
             return {"final":output.model_dump(), "history":[*state["history"], "adjudicate", "validate_final"]}
         except Exception as error:
             failure_kinds["adjudicator"] = failure_kind(error)
+            check("Judge", error=error)
             return {"errors":[*state["errors"], "adjudicator_request_or_validation_failed"],
                     "final":None, "history":[*state["history"], "adjudicate", "validate_final"]}
 
+    def open_criteria(state):
+        return [f["criterion_id"] for f in (state["final"] or {}).get("findings", []) if f["status"] == "needs_verification"]
+
+    def follow_up(state):
+        """Optional branch: questions for the next round, only for skills that need verification."""
+        wanted = open_criteria(state)
+        context = {"criteria":[c for c in criteria if c["id"] in wanted],
+                   "findings":[f for f in state["final"]["findings"] if f["criterion_id"] in wanted],
+                   "sources":[s.model_dump() for s in state["selected"] if s.speaker == "Candidate"]}
+        messages = [{"role":"system", "content":POLICY + FOLLOW_UP_TASK + "Schema:\n" + json.dumps(FollowUpOutput.model_json_schema())},
+                    {"role":"user", "content":json.dumps(context)}]
+        try:
+            output = FollowUpOutput.model_validate_json(adapters[3].invoke(messages))
+            validate_followups(output, set(wanted), {s.id: s for s in state["selected"]})
+            quote_checks.append({"who": "Follow-up writer", "passed": True, "quotes": len(output.questions),
+                                 "detail": "every question quotes a candidate answer word for word"})
+            return {"follow_ups":[q.model_dump() for q in output.questions], "history":[*state["history"], "follow_up"]}
+        except Exception as error:
+            # Follow-ups are optional: a failure leaves the assessment complete, with no questions.
+            failure_kinds["follow_up"] = failure_kind(error)
+            quote_checks.append({"who": "Follow-up writer", "passed": False, "quotes": 0, "detail": failure_kind(error)})
+            return {"follow_ups":[], "history":[*state["history"], "follow_up"]}
+
+    def after_judge(state):
+        return "follow_up" if follow_up_enabled and state["final"] and open_criteria(state) else END
+
     graph = StateGraph(State)
-    graph.add_node("ingest", ingest)
-    graph.add_node("retrieve", evidence)
-    graph.add_node("reviewers", run_reviewers)
-    graph.add_node("adjudicate", adjudicate)
+    for name, node in (("ingest", ingest), ("retrieve", evidence), ("reviewers", run_reviewers),
+                       ("adjudicate", adjudicate), ("follow_up", follow_up)):
+        graph.add_node(name, timed(name, node))
     graph.add_edge(START, "ingest")
     graph.add_edge("ingest", "retrieve")
     graph.add_edge("retrieve", "reviewers")
+    # Conditional edges: a failed reviewer ends the run (partial report, no judge);
+    # the follow-up step runs only when a skill still needs verification.
     graph.add_conditional_edges("reviewers", lambda s: END if s["errors"] else "adjudicate",
                                 {END:END, "adjudicate":"adjudicate"})
-    graph.add_edge("adjudicate", END)
+    graph.add_conditional_edges("adjudicate", after_judge, {END:END, "follow_up":"follow_up"})
+    graph.add_edge("follow_up", END)
     state = graph.compile().invoke({"sources":[], "selected":[], "reviews":[], "errors":[],
-                                    "final":None, "history":[]}, config={"recursion_limit":8})
+                                    "final":None, "follow_ups":None, "history":[]}, config={"recursion_limit":10})
     flags = meaning_flags((state["final"] or {}).get("findings"), state["selected"])
+
+    def step_status(name):
+        if name not in timings:
+            return "skipped"
+        failed = {"reviewers": any(k.startswith("reviewer_") for k in failure_kinds),
+                  "adjudicate": "adjudicator" in failure_kinds, "follow_up": "follow_up" in failure_kinds}
+        return "failed" if failed.get(name) else "ok"
+
+    def skip_reason(name):
+        if name == "adjudicate":
+            return "a reviewer failed, so there is nothing safe to reconcile"
+        if name == "follow_up":
+            return ("no skill needs verification" if state["final"] and not open_criteria(state)
+                    else "not enabled for this run" if not follow_up_enabled else "no combined assessment")
+        return ""
+
+    steps = [{"node": name, "label": label, "status": step_status(name), "ms": timings.get(name),
+              **({"reason": skip_reason(name)} if name not in timings else {})} for name, label in STEPS]
     return {"status":"complete" if state["final"] else "partial", "demo":demo, "meaning_flags":flags,
+            "follow_ups":state["follow_ups"],
+            "trace":{"steps":steps, "retrieval":retrieval_trace, "quote_checks":quote_checks,
+                     "judge_adjustments":adjusted},
             "criteria":criteria, "sources":[s.model_dump() for s in state["sources"]],
             "selected_source_ids":[s.id for s in state["selected"]],
             "reviews":state["reviews"], "final":state["final"], "errors":state["errors"],

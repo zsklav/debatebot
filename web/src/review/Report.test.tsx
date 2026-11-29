@@ -30,3 +30,22 @@ describe("Report", () => {
     expect(render(<Report report={report} onCorrect={() => {}} />).container.textContent).toContain("Your decision: Demonstrated");
   });
 });
+
+describe("How it worked", () => {
+  it("shows graph steps, both rankers, code corrections and follow-up questions", () => {
+    const report: ReportData = { ...base,
+      sources: [{ id: "transcript-002", kind: "transcript", speaker: "Candidate", start_line: 2, end_line: 2, text: "I added Redis" }],
+      follow_ups: [{ criterion_id: "c1", question: "Why sixty seconds?", source_id: "transcript-002", quote: "Redis" }],
+      trace: {
+        steps: [{ node: "ingest", label: "Split transcript", status: "ok", ms: 1 },
+                { node: "follow_up", label: "Follow-up questions", status: "skipped", reason: "no skill needs verification" }],
+        retrieval: { criteria: [{ criterion_id: "c1", query: "q", dense: [{ id: "transcript-002", score: 0.77 }], words: [],
+                                  fused: ["transcript-002"], kept: ["transcript-002"] }], indexed: 1 },
+        quote_checks: [{ who: "Reviewer 2", passed: false, quotes: 0, detail: "cited a non-Candidate turn" }],
+        judge_adjustments: [{ criterion_id: "c1", from: "agreed", to: "proposed_resolution" }],
+      } };
+    const text = render(<Report report={report} />).container.textContent ?? "";
+    for (const part of ["LangGraph run", "skipped: no skill needs verification", "0.77", "No shared words",
+                        "cited a non-Candidate turn", "so code set", "Why sixty seconds?"]) expect(text).toContain(part);
+  });
+});
