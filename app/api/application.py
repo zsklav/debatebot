@@ -100,7 +100,7 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
 
     @app.get("/", include_in_schema=False)
     def home():
-        return RedirectResponse("/review")
+        return RedirectResponse("/check")
 
     # The React interface (web/) is built by Vite into web/dist; FastAPI only serves those files.
     web = Path(web_dir) if web_dir else ROOT / "web" / "dist"
@@ -117,6 +117,10 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
         if not (web / "logo.svg").is_file():
             return PlainTextResponse("Not found", status_code=404)
         return FileResponse(web / "logo.svg")
+
+    @app.get("/check", include_in_schema=False)
+    def claim_check():
+        return page()
 
     @app.get("/review", include_in_schema=False)
     def review_workspace():

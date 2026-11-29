@@ -9,6 +9,12 @@ short_description: Evidence-backed post-interview review
 
 # DebateBot · Review Council
 
+**Resume claim check** (home page, `/check`): upload a resume and an interview
+transcript. Each resume claim (an exact resume line, picked by code) is searched for in
+the interview and marked **Backed**, **Needs proof** or **Not discussed**, with the
+candidate's own words as proof and follow-up questions for claims that need proof.
+It runs on the same LangGraph review pipeline described below.
+
 **After an interview, get an evidence report: for each skill, the candidate's exact
 words, checked by code.** Built with **FastAPI, LangGraph, LangChain, Qdrant and
 PostgreSQL**.

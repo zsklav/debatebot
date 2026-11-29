@@ -51,3 +51,80 @@ class ScriptedAdapter:
 
 def payload():
     return ReviewInput.model_validate(SAMPLE)
+
+
+# Claim checker sample: a fictional candidate. Outputs below are scripted and labelled as such.
+CLAIM_RESUME = """Asha Rao - Backend Developer
+Experience
+- Built a Redis caching layer for product lookups that cut page load time by 75%
+- Handled cache invalidation and concurrent writes for the product service
+- Wrote pytest suites with mocked payment APIs for the checkout service
+- Led a team of 4 engineers to migrate the orders API to PostgreSQL
+Skills: Python, Redis, PostgreSQL, Docker"""
+
+CLAIM_TRANSCRIPT = """Interviewer: Tell me about the caching work on your resume.
+Candidate: I added Redis caching for product lookups with a 60-second TTL. Page load dropped from about 900 milliseconds to 200.
+Interviewer: How did you handle invalidation and concurrent writes?
+Candidate: I have not implemented invalidation beyond TTL or tested concurrent updates.
+Interviewer: How did you test the checkout service?
+Candidate: I wrote pytest tests and mocked the payment provider with unittest.mock, including a test for a failed refund.
+Interviewer: Anything else you would like to add?
+Candidate: I enjoyed building the admin dashboard with the team."""
+
+CACHE = "I added Redis caching for product lookups with a 60-second TTL."
+SPEED = "Page load dropped from about 900 milliseconds to 200."
+LIMIT = "I have not implemented invalidation beyond TTL or tested concurrent updates."
+TESTS = "I wrote pytest tests and mocked the payment provider with unittest.mock"
+
+# Per claim, in resume order: (status, quotes) for reviewer a, reviewer b and the judge.
+# Claim 2 is a deliberate disagreement where the judge wrongly says "agreed"; code corrects it.
+CLAIM_SCRIPT = [
+    {"a": ("demonstrated", [CACHE, SPEED]), "b": ("demonstrated", [CACHE]), "judge": ("demonstrated", [CACHE, SPEED])},
+    {"a": ("needs_verification", [LIMIT]), "b": ("not_assessed", []), "judge": ("needs_verification", [LIMIT])},
+    {"a": ("demonstrated", [TESTS]), "b": ("demonstrated", [TESTS]), "judge": ("demonstrated", [TESTS])},
+    {"a": ("not_assessed", []), "b": ("not_assessed", []), "judge": ("not_assessed", [])},
+]
+EXPLAIN = {"demonstrated": "The candidate describes doing this, with concrete detail.",
+           "needs_verification": "The answer touches this claim but does not show it was done.",
+           "not_assessed": "This claim did not come up in the interview."}
+
+
+class ClaimScriptAdapter:
+    """Scripted outputs for the claim sample. Quotes are located in the real retrieved sources."""
+
+    def __init__(self, role):
+        self.route = ModelRoute(role, "scripted", "synthetic-sample", "not-a-real-model", "")
+        self.requests, self.tokens = 0, 0
+        self.role = role
+
+    def invoke(self, messages):
+        context = json.loads(messages[-1]["content"])
+        sources = context["sources"]
+        def cite(quote):
+            source = next(s for s in sources if quote in s["text"])
+            return {"source_id": source["id"], "quote": quote}
+        if self.role == "followup":
+            limit = cite(LIMIT)
+            return json.dumps({"questions": [
+                {"criterion_id": "claim_2", **cite("I have not implemented invalidation beyond TTL"),
+                 "question": "Your resume says you handled cache invalidation. What exactly happened when a product was updated?"},
+                {"criterion_id": "claim_2", "source_id": limit["source_id"], "quote": "tested concurrent updates",
+                 "question": "Describe one concurrent-write bug you saw in the product service and how you fixed it."}]})
+        findings = []
+        for criterion in context["criteria"]:
+            index = int(criterion["id"].split("_")[1]) - 1
+            status, quotes = CLAIM_SCRIPT[index][self.role][0], CLAIM_SCRIPT[index][self.role][1]
+            finding = {"criterion_id": criterion["id"], "status": status, "explanation": EXPLAIN[status],
+                       "evidence": [cite(q) for q in quotes]}
+            if self.role == "judge":
+                finding["resolution"] = "agreed"
+            findings.append(finding)
+        output = {"findings": findings}
+        if self.role == "judge":
+            output["summary"] = "Two claims are backed by the interview, one needs proof, and one was not discussed."
+        return json.dumps(output)
+
+
+def claim_payload():
+    from .claims import claim_payload as build, extract_claims
+    return build(CLAIM_TRANSCRIPT, CLAIM_RESUME, extract_claims(CLAIM_RESUME)[:4])
