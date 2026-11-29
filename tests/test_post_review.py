@@ -399,3 +399,52 @@ class FollowUpAndTraceTests(unittest.TestCase):
         self.assertTrue(caching['dense'] and caching['words'])
         self.assertLessEqual(len(caching['kept']), 3)
         self.assertIn('resume-001', retrieval['added_context'])
+
+
+class ClaimCheckerTests(unittest.TestCase):
+    def setUp(self):
+        self.repository = MemoryRepository()
+        def owner(request: Request):
+            return 'alice'
+        app = FastAPI()
+        app.include_router(build_router(self.repository, owner))
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+    def test_claims_are_exact_resume_lines_starting_with_a_verb(self):
+        from app.review.claims import extract_claims
+        claims = extract_claims(demo.CLAIM_RESUME)
+        self.assertEqual(len(claims), 4)
+        self.assertTrue(all(c in demo.CLAIM_RESUME for c in claims))
+        self.assertNotIn('Skills: Python, Redis, PostgreSQL, Docker', claims)
+        self.assertEqual(extract_claims('• Built X\n• Built a large thing for the team\n• built a large thing for the team'),
+                         ['Built a large thing for the team'])
+
+    def test_extract_reads_text_and_rejects_bad_files_without_model_calls(self):
+        import base64
+        encoded = base64.b64encode(demo.CLAIM_RESUME.encode()).decode()
+        data = self.client.post('/api/reviews/claims/extract', json={'filename': 'cv.txt', 'content_base64': encoded}).json()
+        self.assertEqual(len(data['claims']), 4)
+        for filename, content in (('cv.pdf', encoded), ('cv.docx', encoded), ('cv.txt', 'not base64!')):
+            response = self.client.post('/api/reviews/claims/extract', json={'filename': filename, 'content_base64': content})
+            self.assertEqual(response.status_code, 422, filename)
+
+    def test_sample_check_backs_two_claims_and_writes_follow_ups_for_the_unclear_one(self):
+        real = evaluate
+        with patch('app.review.routes.evaluate', side_effect=lambda *a, **k: real(*a, encoder=Encoder(), **k)):
+            report = self.client.post('/api/reviews/claims/demo', json={}).json()
+        self.assertEqual(report['status'], 'complete')
+        statuses = {f['criterion_id']: f['status'] for f in report['final']['findings']}
+        self.assertEqual(statuses, {'claim_1': 'demonstrated', 'claim_2': 'needs_verification',
+                                    'claim_3': 'demonstrated', 'claim_4': 'not_assessed'})
+        self.assertEqual({q['criterion_id'] for q in report['follow_ups']}, {'claim_2'})
+        self.assertEqual(report['trace']['judge_adjustments'][0]['criterion_id'], 'claim_2')
+        self.assertEqual(report['audit']['model_requests'], 0)
+
+    def test_live_check_needs_consent_and_at_most_five_claims(self):
+        body = {'transcript': demo.CLAIM_TRANSCRIPT, 'resume': demo.CLAIM_RESUME, 'claims': ['Built a Redis caching layer']}
+        with patch('app.review.routes.configuration') as models:
+            self.assertEqual(self.client.post('/api/reviews/claims/check', json=body).status_code, 400)
+            models.assert_not_called()
+        too_many = {**body, 'claims': ['Built a thing number %d for the team' % i for i in range(6)], 'consent_to_external_processing': True}
+        self.assertEqual(self.client.post('/api/reviews/claims/check', json=too_many).status_code, 422)

@@ -25,7 +25,7 @@ class ApplicationTests(unittest.TestCase):
             (web / "logo.svg").write_text("<svg/>", encoding="utf-8")
             app = create_app(repository=MemoryRepository(), load_environment=False, start_workers=False, web_dir=web)
             with TestClient(app) as client:
-                for path in ("/", "/review", "/notebook", "/assets/app.js", "/logo.svg"):
+                for path in ("/", "/check", "/review", "/notebook", "/assets/app.js", "/logo.svg"):
                     self.assertEqual(client.get(path).status_code, 200, path)
                 self.assertIn('id="root"', client.get("/notebook").text)
                 preview = client.post("/api/reviews/prepare", json=SAMPLE)
@@ -33,7 +33,7 @@ class ApplicationTests(unittest.TestCase):
                 self.assertEqual(preview.json()["model_requests"], 0)
                 self.assertFalse(client.get("/api/reviews/configuration").json()["configured"])
                 home = client.get("/", follow_redirects=False)
-                self.assertEqual((home.status_code, home.headers["location"]), (307, "/review"))
+                self.assertEqual((home.status_code, home.headers["location"]), (307, "/check"))
                 self.assertEqual(client.get("/api/debate/any").status_code, 404)  # Debate bot removed.
 
     def test_factory_instances_do_not_share_private_records(self):

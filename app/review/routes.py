@@ -15,7 +15,7 @@ from .models import ReviewInput
 from .evidence import prepare
 from .providers import configuration, ModelAdapter, ReviewConfigurationError
 from .council import evaluate
-from . import demo
+from . import claims, demo
 
 
 KIND = "post_interview_review"
@@ -26,6 +26,20 @@ class Correction(BaseModel):
     criterion_id: str = Field(min_length=1, max_length=32)
     status: Literal["demonstrated", "needs_verification", "not_assessed"]
     reason: str = Field(min_length=10, max_length=500)
+
+
+class ResumeFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filename: str = Field(min_length=1, max_length=200)
+    content_base64: str = Field(min_length=4, max_length=2_700_000)  # About 2 MB after decoding.
+
+
+class ClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    transcript: str = Field(min_length=30, max_length=60000)
+    resume: str = Field(default="", max_length=4000)
+    claims: list[str] = Field(min_length=1, max_length=5)
+    consent_to_external_processing: bool = False
 
 
 class PartialReview(RuntimeError):
@@ -90,7 +104,7 @@ def build_router(repository, require_user):
         except ValueError as error:
             raise HTTPException(422, str(error))
 
-    def execute(payload, owner, scripted):
+    def execute(payload, owner, scripted, script=demo.ScriptedAdapter):
         if payload.notebook_id:
             notebook = repository.get_notebook(payload.notebook_id, owner_id=owner)
             if notebook is None:
@@ -118,7 +132,7 @@ def build_router(repository, require_user):
                 raise HTTPException(429, "Today's live review limit for this deployment is used up. Try the sample, or come back tomorrow.")
             # Fourth adapter: the judge's model writes follow-up questions, with its own
             # one-request budget. It is called only when a skill needs verification.
-            adapters = ([demo.ScriptedAdapter(role) for role in ("a", "b", "judge", "followup")] if scripted
+            adapters = ([script(role) for role in ("a", "b", "judge", "followup")] if scripted
                         else [ModelAdapter(s) for s in specs] + [ModelAdapter(specs[2])])
             try:
                 report = evaluate(payload, adapters, demo=scripted)
@@ -145,6 +159,35 @@ def build_router(repository, require_user):
     @routes.post("/demo")
     def sample_review(owner=Depends(require_user)):
         return execute(demo.payload(), owner, True)
+
+    # Resume claim checker: the same review graph, with resume lines as the criteria.
+
+    @routes.post("/claims/extract")
+    def extract(body: ResumeFile, owner=Depends(require_user)):
+        """Read the resume and list candidate claims. Local only: no model call."""
+        try:
+            text = claims.resume_text(body.filename, body.content_base64)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        return {"resume": text, "claims": claims.extract_claims(text), "max_claims": claims.MAX_CLAIMS}
+
+    @routes.post("/claims/check")
+    def check_claims(body: ClaimRequest, owner=Depends(require_user)):
+        try:
+            payload = claims.claim_payload(body.transcript, body.resume, body.claims,
+                                           consent_to_external_processing=body.consent_to_external_processing,
+                                           evidence_confirmed=True)
+        except ValueError as error:
+            raise HTTPException(422, str(error).splitlines()[0][:200])
+        return execute(payload, owner, False)
+
+    @routes.post("/claims/demo")
+    def claims_sample(owner=Depends(require_user)):
+        return execute(demo.claim_payload(), owner, True, script=demo.ClaimScriptAdapter)
+
+    @routes.get("/claims/sample")
+    def claims_sample_files(owner=Depends(require_user)):
+        return {"resume": demo.CLAIM_RESUME, "transcript": demo.CLAIM_TRANSCRIPT}
 
     @routes.get("/{run_id}")
     def reopen(run_id: str, owner=Depends(require_user)):
