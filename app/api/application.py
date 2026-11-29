@@ -119,6 +119,8 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
 
     @app.get("/notebook", include_in_schema=False)
     def interview_notebook():
+        if (web / "index.html").is_file():
+            return FileResponse(web / "index.html")
         return FileResponse(FRONTEND / "notebook.html")
 
     @app.get("/api/health")
