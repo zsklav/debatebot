@@ -1,4 +1,4 @@
-"""Session snapshots and completed/partial run history, with optimistic updates."""
+"""Accounts, notebooks and saved review runs, in memory or PostgreSQL."""
 
 import argparse
 from copy import deepcopy
@@ -7,21 +7,8 @@ import os
 from app.core.paths import MIGRATIONS, ROOT
 from threading import RLock
 
-from app.debate.engine import Debate
 from app.core.persistence import SessionConflict, StorageUnavailable, jsonb
 from app.integrations.persistence import MemoryIntegrationRepository, PostgresIntegrationRepository
-
-
-def snapshot(debate):
-    return {"persona_key": debate.persona_key, "model": debate.model,
-            "messages": deepcopy(debate.messages), "total_tokens": debate.total_tokens}
-
-
-def restore(data, client):
-    debate = Debate(client, data["persona_key"], model=data["model"])
-    debate.messages = deepcopy(data["messages"])
-    debate.total_tokens = data["total_tokens"]
-    return debate
 
 
 def notebook_record(row, mode):
@@ -41,32 +28,11 @@ class MemoryRepository(MemoryIntegrationRepository):
     mode = "memory"
 
     def __init__(self):
-        self.sessions, self.runs = {}, {}
+        self.runs = {}
         self.users, self.tokens = {}, {}
         self.notebooks, self.notebook_edits = {}, {}
         self.google_connections, self.meet_import_jobs = {}, {}
         self.lock = RLock()
-
-    def create_session(self, sid, debate, owner_id=None):
-        with self.lock:
-            if sid in self.sessions:
-                raise SessionConflict("Session already exists")
-            self.sessions[sid] = {**snapshot(debate), "revision": 0, "owner_id": owner_id}
-
-    def load_session(self, sid, client, owner_id=None):
-        with self.lock:
-            data = self.sessions.get(sid)
-            return (restore(data, client), data["revision"]) if data and data["owner_id"] == owner_id else None
-
-    def update_session(self, sid, debate, revision, owner_id=None):
-        with self.lock:
-            if sid not in self.sessions or self.sessions[sid]["revision"] != revision or self.sessions[sid]["owner_id"] != owner_id:
-                raise SessionConflict("Session changed; reload before retrying")
-            self.sessions[sid] = {**snapshot(debate), "revision": revision + 1, "owner_id": owner_id}
-
-    def session_count(self, owner_id=None):
-        with self.lock:
-            return sum(row["owner_id"] == owner_id for row in self.sessions.values())
 
     def save_run(self, run_id, kind, input_text, result, owner_id=None):
         with self.lock:
@@ -186,27 +152,6 @@ class PostgresRepository(PostgresIntegrationRepository):
             for path in sorted(MIGRATIONS.glob("[0-9]*.sql")):
                 connection.execute(path.read_text(encoding="utf-8"), prepare=False)
         self._execute(apply)
-
-    def create_session(self, sid, debate, owner_id=None):
-        data = snapshot(debate)
-        self._execute(lambda conn: conn.execute(
-            "INSERT INTO debate_sessions(id,persona_key,model,messages,total_tokens,owner_id) VALUES (%s,%s,%s,%s,%s,%s)",
-            (sid, data["persona_key"], data["model"], jsonb(data["messages"]), data["total_tokens"], owner_id)))
-
-    def load_session(self, sid, client, owner_id=None):
-        data = self._execute(lambda conn: conn.execute("SELECT * FROM debate_sessions WHERE id=%s AND owner_id IS NOT DISTINCT FROM %s", (sid, owner_id)).fetchone())
-        return (restore(data, client), data["revision"]) if data else None
-
-    def update_session(self, sid, debate, revision, owner_id=None):
-        data = snapshot(debate)
-        count = self._execute(lambda conn: conn.execute(
-            "UPDATE debate_sessions SET messages=%s,total_tokens=%s,revision=revision+1,updated_at=now() "
-            "WHERE id=%s AND revision=%s AND owner_id IS NOT DISTINCT FROM %s", (jsonb(data["messages"]), data["total_tokens"], sid, revision, owner_id)).rowcount)
-        if count != 1:
-            raise SessionConflict("Session changed; reload before retrying")
-
-    def session_count(self, owner_id=None):
-        return self._execute(lambda conn: conn.execute("SELECT count(*) AS n FROM debate_sessions WHERE owner_id IS NOT DISTINCT FROM %s", (owner_id,)).fetchone()["n"])
 
     def save_run(self, run_id, kind, input_text, result, owner_id=None):
         self._execute(lambda conn: conn.execute(

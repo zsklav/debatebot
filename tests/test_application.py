@@ -24,16 +24,17 @@ class ApplicationTests(unittest.TestCase):
                 preview = client.post("/api/reviews/prepare", json=SAMPLE)
                 self.assertEqual(preview.status_code, 200)
                 self.assertEqual(preview.json()["model_requests"], 0)
-                self.assertEqual(client.post("/api/debate", json={"persona_key": "socratic"}).status_code, 503)
                 self.assertFalse(client.get("/api/reviews/configuration").json()["configured"])
+                home = client.get("/", follow_redirects=False)
+                self.assertEqual((home.status_code, home.headers["location"]), (307, "/review"))
+                self.assertEqual(client.get("/api/debate/any").status_code, 404)  # Debate bot removed.
 
-    def test_factory_instances_do_not_share_private_sessions(self):
+    def test_factory_instances_do_not_share_private_records(self):
         with patch.dict(os.environ, {"DEBATEBOT_AUTH_REQUIRED": "0"}, clear=True):
-            first = create_app(repository=MemoryRepository(), client=Mock(), load_environment=False, start_workers=False)
-            second = create_app(repository=MemoryRepository(), client=Mock(), load_environment=False, start_workers=False)
+            first_repository, second_repository = MemoryRepository(), MemoryRepository()
+            first = create_app(repository=first_repository, client=Mock(), load_environment=False, start_workers=False)
+            second = create_app(repository=second_repository, client=Mock(), load_environment=False, start_workers=False)
+            first_repository.save_run("r1", "post_interview_review", "private", {"run_id": "r1"}, owner_id="local-demo")
             with TestClient(first) as a, TestClient(second) as b:
-                response = a.post("/api/debate", json={"persona_key": "socratic"})
-                self.assertEqual(response.status_code, 200)
-                path = "/api/debate/" + response.json()["session_id"]
-                self.assertEqual(a.get(path).status_code, 200)
-                self.assertEqual(b.get(path).status_code, 404)
+                self.assertEqual(a.get("/api/reviews/r1").status_code, 200)
+                self.assertEqual(b.get("/api/reviews/r1").status_code, 404)

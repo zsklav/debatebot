@@ -45,10 +45,10 @@ class AuthApiTests(unittest.TestCase):
         return response
 
     def test_auth_is_required_before_model_or_private_record_access(self):
-        for path, payload in (("/api/debate", {"persona_key": "socratic"}),
-                              ("/api/findhole", {"argument": "A claim"})):
-            self.assertEqual(self.a.post(path, json=payload).status_code, 401)
-        self.assertEqual(self.a.get("/api/debate/missing").status_code, 401)
+        for path in ("/api/reviews/prepare", "/api/reviews/run", "/api/reviews/demo"):
+            self.assertEqual(self.a.post(path, json={}).status_code, 401)
+        self.assertEqual(self.a.get("/api/reviews/missing").status_code, 401)
+        self.assertEqual(self.a.delete("/api/reviews/missing").status_code, 401)
         self.provider.chat.completions.create.assert_not_called()
 
     def test_cookie_flags_hash_only_storage_and_logout_revocation(self):
@@ -71,12 +71,16 @@ class AuthApiTests(unittest.TestCase):
         self.assertNotEqual(old, self.a.cookies.get(COOKIE))
         self.assertNotIn(token_hash(old), self.repository.tokens)
 
-    def test_other_user_cannot_read_or_mutate_debate(self):
+    def test_other_user_cannot_read_correct_or_delete_a_review(self):
         self.register(self.a, "alice"); self.register(self.b, "bob")
-        sid = self.a.post("/api/debate", json={"persona_key": "socratic"}).json()["session_id"]
-        self.assertEqual(self.b.get(f"/api/debate/{sid}").status_code, 404)
-        for suffix, payload in (("turn", {"message": "Intrusion"}), ("score", {}), ("findhole", {})):
-            self.assertEqual(self.b.post(f"/api/debate/{sid}/{suffix}", json=payload).status_code, 404)
+        alice = self.repository.auth_user(token_hash(self.a.cookies.get(COOKIE)), int(time.time()))["id"]
+        self.repository.save_run("r1", "post_interview_review", "private",
+                                 {"criteria": [{"id": "c1"}], "final": None, "run_id": "r1"}, owner_id=alice)
+        correction = {"criterion_id": "c1", "status": "not_assessed", "reason": "Not shown in the answers."}
+        self.assertEqual(self.b.get("/api/reviews/r1").status_code, 404)
+        self.assertEqual(self.b.post("/api/reviews/r1/corrections", json=correction).status_code, 404)
+        self.assertEqual(self.b.delete("/api/reviews/r1").status_code, 404)
+        self.assertEqual(self.a.get("/api/reviews/r1").status_code, 200)
         self.provider.chat.completions.create.assert_not_called()
 
     def test_expired_and_forged_tokens_are_rejected(self):
@@ -85,7 +89,7 @@ class AuthApiTests(unittest.TestCase):
         self.repository.tokens[key]["expires_at"] = int(time.time()) - 1
         self.assertFalse(self.a.get("/api/auth/me").json()["authenticated"])
         self.b.cookies.set(COOKIE, "forged-token")
-        self.assertEqual(self.b.get("/api/debate/any").status_code, 401)
+        self.assertEqual(self.b.get("/api/reviews/any").status_code, 401)
 
     def test_cross_origin_writes_and_form_posts_are_rejected(self):
         payload = {"username": "alice", "password": PASSWORD}
@@ -93,7 +97,8 @@ class AuthApiTests(unittest.TestCase):
         # FastAPI may reject non-JSON body parsing before the endpoint's 415 guard.
         self.assertIn(self.a.post("/api/auth/login", content="{}", headers={"Content-Type": "text/plain"}).status_code, {415, 422})
         self.register(self.a, "alice")
-        self.assertEqual(self.a.post("/api/debate", json={"persona_key": "socratic"}, headers={"Origin": "https://evil.example"}).status_code, 403)
+        self.assertEqual(self.a.post("/api/reviews/demo", json={}, headers={"Origin": "https://evil.example"}).status_code, 403)
+        self.assertEqual(self.a.delete("/api/reviews/any", headers={"Origin": "https://evil.example"}).status_code, 403)
         self.assertEqual(self.a.post("/api/auth/logout", json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code, 403)
 
     def test_throttling_stops_repeated_login_attempts(self):

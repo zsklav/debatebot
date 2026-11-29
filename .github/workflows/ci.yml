@@ -74,9 +74,6 @@ jobs:
       - name: Check JavaScript syntax
         run: |
           node --check frontend/auth-ui.js
-          node --check frontend/debate-ui.js
-          node --check frontend/message-format.js
-          node --check frontend/workspace-ui.js
           node --check frontend/post-review.js
           node --check frontend/notebook.js
           node --check frontend/meet-automation.js
