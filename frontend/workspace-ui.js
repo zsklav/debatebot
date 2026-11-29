@@ -1,6 +1,6 @@
 /* Accessible tabs: changing tools preserves in-progress inputs and results. */
 (() => {
-  const names = ['debate', 'evidence', 'critique'];
+  const names = ['debate', 'critique'];
   function select(name, focus = false) {
     for (const key of names) {
       const tab = document.getElementById(`tab-${key}`);

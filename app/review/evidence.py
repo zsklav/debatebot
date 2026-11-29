@@ -45,7 +45,7 @@ def prepare_transcript(transcript, resume=""):
 
 @lru_cache(maxsize=1)
 def embedder():
-    from app.evidence.retrieval import LocalEmbedder
+    from app.review.embedding import LocalEmbedder
     return LocalEmbedder(Path(os.environ.get("DEBATEBOT_EMBEDDING_CACHE", str(ROOT / ".data/models"))), offline=True)
 
 

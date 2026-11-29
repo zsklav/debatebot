@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from app.api import evidence as evidence_routes
 from app.api.application import create_app
 from app.storage import MemoryRepository
 
@@ -34,7 +33,6 @@ class AuthApiTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         self.repository = MemoryRepository()
-        self.routes = evidence_routes
         app = create_app(repository=self.repository, client=self.provider, load_environment=False, start_workers=False)
         self.a = TestClient(app)
         self.b = TestClient(app)
@@ -48,12 +46,9 @@ class AuthApiTests(unittest.TestCase):
 
     def test_auth_is_required_before_model_or_private_record_access(self):
         for path, payload in (("/api/debate", {"persona_key": "socratic"}),
-                              ("/api/research", {"claim": "A claim"}),
-                              ("/api/findhole", {"argument": "A claim"}),
-                              ("/api/findhole/evidence", {"argument": "A claim"})):
+                              ("/api/findhole", {"argument": "A claim"})):
             self.assertEqual(self.a.post(path, json=payload).status_code, 401)
         self.assertEqual(self.a.get("/api/debate/missing").status_code, 401)
-        self.assertEqual(self.a.get("/api/runs/missing").status_code, 401)
         self.provider.chat.completions.create.assert_not_called()
 
     def test_cookie_flags_hash_only_storage_and_logout_revocation(self):
@@ -76,17 +71,12 @@ class AuthApiTests(unittest.TestCase):
         self.assertNotEqual(old, self.a.cookies.get(COOKIE))
         self.assertNotIn(token_hash(old), self.repository.tokens)
 
-    def test_other_user_cannot_read_or_mutate_debate_or_run(self):
+    def test_other_user_cannot_read_or_mutate_debate(self):
         self.register(self.a, "alice"); self.register(self.b, "bob")
         sid = self.a.post("/api/debate", json={"persona_key": "socratic"}).json()["session_id"]
         self.assertEqual(self.b.get(f"/api/debate/{sid}").status_code, 404)
         for suffix, payload in (("turn", {"message": "Intrusion"}), ("score", {}), ("findhole", {})):
             self.assertEqual(self.b.post(f"/api/debate/{sid}/{suffix}", json=payload).status_code, 404)
-        with patch.object(self.routes, "open_evidence_index", return_value=nullcontext(Mock())), patch.object(
-                self.routes, "research_claim", return_value={"status": "partial", "assessment": None}):
-            run = self.a.post("/api/research", json={"claim": "Private claim"}).json()["run_id"]
-        self.assertEqual(self.a.get(f"/api/runs/{run}").status_code, 200)
-        self.assertEqual(self.b.get(f"/api/runs/{run}").status_code, 404)
         self.provider.chat.completions.create.assert_not_called()
 
     def test_expired_and_forged_tokens_are_rejected(self):
@@ -95,7 +85,7 @@ class AuthApiTests(unittest.TestCase):
         self.repository.tokens[key]["expires_at"] = int(time.time()) - 1
         self.assertFalse(self.a.get("/api/auth/me").json()["authenticated"])
         self.b.cookies.set(COOKIE, "forged-token")
-        self.assertEqual(self.b.get("/api/runs/any").status_code, 401)
+        self.assertEqual(self.b.get("/api/debate/any").status_code, 401)
 
     def test_cross_origin_writes_and_form_posts_are_rejected(self):
         payload = {"username": "alice", "password": PASSWORD}

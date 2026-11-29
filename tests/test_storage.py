@@ -170,9 +170,8 @@ class PostgresTests(StorageContract, unittest.TestCase):
         finally:
             self.repository._execute(lambda conn: conn.execute("DELETE FROM app_users WHERE id=%s", (user_id,)))
 
-    def test_new_api_instance_reopens_saved_debate_and_run(self):
+    def test_new_api_instance_reopens_saved_debate(self):
         from fastapi.testclient import TestClient
-        from app.api import evidence as evidence_routes
         from app.api.application import create_app
 
         with patch.dict(os.environ, {"DATABASE_URL": self.dsn, "DEBATEBOT_AUTH_REQUIRED": "0"}, clear=True):
@@ -181,10 +180,6 @@ class PostgresTests(StorageContract, unittest.TestCase):
                 created = api.post("/api/debate", json={"persona_key": "socratic"})
                 self.sid = created.json()["session_id"]
                 self.assertEqual(api.post(f"/api/debate/{self.sid}/turn", json={"message": "Saved claim"}).status_code, 200)
-                with patch.object(evidence_routes, "open_evidence_index", return_value=nullcontext(Mock())), patch.object(
-                        evidence_routes, "research_claim", return_value={"status": "partial", "assessment": None}):
-                    run = api.post("/api/research", json={"claim": "Saved research claim"})
-                self.run_id = run.json()["run_id"]
             # New application and repository instance; no session cache is shared.
             restarted = create_app(client=self.client, load_environment=False, start_workers=False)
             self.assertIsNot(app.state.repository, restarted.state.repository)
@@ -193,9 +188,6 @@ class PostgresTests(StorageContract, unittest.TestCase):
                 self.assertEqual(restored.json()["turn_count"], 1)
                 self.assertIn("Saved claim", restored.json()["transcript"])
                 self.assertEqual(restored.json()["messages"][0]["role"], "user")
-                saved = api.get(f"/api/runs/{self.run_id}")
-                self.assertEqual(saved.json()["result"]["status"], "partial")
-                self.assertEqual(saved.json()["result"]["storage"], "postgresql")
 
     def make_repository(self):
         from dotenv import dotenv_values

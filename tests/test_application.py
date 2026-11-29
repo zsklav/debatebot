@@ -19,7 +19,7 @@ class ApplicationTests(unittest.TestCase):
                 tempfile.TemporaryDirectory() as folder, chdir(folder):
             app = create_app(repository=MemoryRepository(), load_environment=False, start_workers=False)
             with TestClient(app) as client:
-                for path in ("/", "/review", "/notebook", "/static/notebook.js", "/static/post-review.js", "/static/evidence-lab.css"):
+                for path in ("/", "/review", "/notebook", "/static/notebook.js", "/static/post-review.js", "/static/workspace.css"):
                     self.assertEqual(client.get(path).status_code, 200, path)
                 preview = client.post("/api/reviews/prepare", json=SAMPLE)
                 self.assertEqual(preview.status_code, 200)

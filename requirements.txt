@@ -1,4 +1,3 @@
 -r requirements/base.txt
 -r requirements/retrieval.txt
 -r requirements/storage.txt
--r requirements/web.txt
