@@ -272,6 +272,7 @@ function Results({ report, onDelete, onRestart }: { report: Report; onDelete: ()
   const claimText = Object.fromEntries(report.criteria.map(c => [c.id, c.description]));
   return (
     <section className="space-y-4">
+      {findings.length > 0 && <Coverage findings={findings} />}
       <div className="flex flex-wrap items-center gap-5">
         {(["demonstrated", "needs_verification", "not_assessed"] as Status[]).map(s => {
           const { text, className, Icon } = LOOK[s];
@@ -294,6 +295,32 @@ function Results({ report, onDelete, onRestart }: { report: Report; onDelete: ()
         <div className="mt-4"><Pipeline report={report} /></div>
       </details>
     </section>
+  );
+}
+
+// Claim coverage: the share of checked claims the interview backed. Counted by code from the
+// final statuses. It describes the evidence for these claims, not the candidate.
+export function Coverage({ findings }: { findings: Finding[] }) {
+  const total = findings.length;
+  const backed = findings.filter(f => f.status === "demonstrated").length;
+  const order: Status[] = ["demonstrated", "needs_verification", "not_assessed"];
+  const bar: Record<Status, string> = { demonstrated: "bg-good", needs_verification: "bg-warn", not_assessed: "bg-off/50" };
+  return (
+    <div className="card flex flex-wrap items-center gap-6 p-5">
+      <div>
+        <p className="text-4xl font-semibold tabular-nums">{backed}<span className="text-xl text-muted">/{total}</span></p>
+        <p className="text-xs text-muted">claims backed</p>
+      </div>
+      <div className="min-w-48 flex-1">
+        <div className="flex h-2.5 overflow-hidden rounded-full bg-raised">
+          {order.map(s => {
+            const n = findings.filter(f => f.status === s).length;
+            return n ? <span key={s} className={bar[s]} style={{ width: `${(n / total) * 100}%` }} /> : null;
+          })}
+        </div>
+        <p className="mt-2 text-xs text-muted">{Math.round((backed / total) * 100)}% claim coverage</p>
+      </div>
+    </div>
   );
 }
 
