@@ -1,0 +1,145 @@
+{
+  "note": "Synthetic interview cases. Transcripts written with AI help. No answer key here: labels live in separate files, one per labeller, written without seeing each other.",
+  "cases": [
+    {
+      "id": "case-01",
+      "criterion": {"id": "indexing", "label": "SQL indexing", "description": "Explain index design, query plans and the cost of indexes using interview evidence."},
+      "job_description": "Backend developer who designs SQL indexes, reads query plans and explains the cost of indexes on writes.",
+      "resume": "",
+      "transcript": "Interviewer: Tell me about a slow query you fixed.\nCandidate: Our orders page took about 3 seconds. I ran EXPLAIN ANALYZE and saw a full table scan on orders. I added an index on customer_id and created_at, and the page dropped to around 80 milliseconds.\nInterviewer: Was there any downside?\nCandidate: Inserts got a little slower, because every new order also updates the index. So I only indexed the columns we filter on."
+    },
+    {
+      "id": "case-02",
+      "criterion": {"id": "auth", "label": "Authentication", "description": "Explain token design, expiry, refresh and logout using interview evidence."},
+      "job_description": "Backend developer who builds token based login and explains expiry, refresh and logout.",
+      "resume": "",
+      "transcript": "Interviewer: How did you build login in your project?\nCandidate: I think we used JWT. Tokens are good because they are secure and fast, and most modern apps use them.\nInterviewer: How long did a token last, and how did logout work?\nCandidate: I am not fully sure. I think the frontend just removed it."
+    },
+    {
+      "id": "case-03",
+      "criterion": {"id": "testing", "label": "Testing", "description": "Explain how automated tests were written, what was mocked and what was covered using interview evidence."},
+      "job_description": "Backend developer who writes automated tests with pytest and mocks external services.",
+      "resume": "",
+      "transcript": "Interviewer: So for the payment service you wrote pytest unit tests, mocked the payment provider, and covered the refund failure path, right?\nCandidate: Yes, that's right."
+    },
+    {
+      "id": "case-04",
+      "criterion": {"id": "docker", "label": "Docker", "description": "Explain how a service was containerized and what choices were made using interview evidence."},
+      "job_description": "Backend developer who containerizes services with Docker and keeps images small and safe.",
+      "resume": "",
+      "transcript": "Interviewer: How did you package your API?\nCandidate: I wrote a Dockerfile with a multi-stage build. The first stage installs build tools and dependencies, and the final stage copies only the app and its packages. The image went from about 1.1 GB to 240 MB.\nInterviewer: Anything about security?\nCandidate: The container runs as a non-root user, and I keep the .env file out of the image with .dockerignore."
+    },
+    {
+      "id": "case-05",
+      "criterion": {"id": "git", "label": "Git workflow", "description": "Explain branching, pull requests and conflict handling using interview evidence."},
+      "job_description": "Developer who works in a team with Git branches, pull requests and code review.",
+      "resume": "",
+      "transcript": "Interviewer: How do you use Git in a team?\nCandidate: I use Git every day. I commit and push my code. Sometimes there are conflicts.\nInterviewer: What do you do when there is a conflict?\nCandidate: Usually I ask a senior to help me fix it."
+    },
+    {
+      "id": "case-06",
+      "criterion": {"id": "testing", "label": "Testing", "description": "Explain how automated tests were written, what was mocked and what was covered using interview evidence."},
+      "job_description": "Backend developer who writes automated tests with pytest and mocks external services.",
+      "resume": "",
+      "transcript": "Interviewer: How do you test your backend code?\nCandidate: My last project was mostly design work. I made the colour palette and the button styles in Figma, and I presented the screens to the client."
+    },
+    {
+      "id": "case-07",
+      "criterion": {"id": "pagination", "label": "API pagination", "description": "Explain how list endpoints were paginated and why using interview evidence."},
+      "job_description": "Backend developer who designs REST APIs for large lists.",
+      "resume": "",
+      "transcript": "Interviewer: How did your jobs list endpoint handle large results?\nCandidate: I used cursor-based pagination. The API returns 20 items and a cursor made from the last item's created_at and id. The client sends that cursor to get the next page.\nInterviewer: Why not page numbers?\nCandidate: With offset pages, if a new job is added while you scroll, you can see the same job twice or skip one. Big offsets are also slow, because the database still walks past all the skipped rows."
+    },
+    {
+      "id": "case-08",
+      "criterion": {"id": "caching", "label": "Caching", "description": "Explain the implemented caching mechanism, trade-offs and limitations using interview evidence."},
+      "job_description": "Backend developer who implements Redis caching and explains expiry and invalidation.",
+      "resume": "Built a Redis caching layer that cut API response time by 70%.",
+      "transcript": "Interviewer: Your resume says you built a Redis caching layer. Tell me about it.\nCandidate: That was a team project. A teammate built the caching part. I mostly worked on the login page and wrote some documentation."
+    },
+    {
+      "id": "case-09",
+      "criterion": {"id": "docker", "label": "Docker", "description": "Explain how a service was containerized and what choices were made using interview evidence."},
+      "job_description": "Backend developer who containerizes services with Docker and keeps images small and safe.",
+      "resume": "",
+      "transcript": "Interviewer: Have you worked with Docker?\nCandidate: Yes, I know Docker. I have run containers with docker run, and I used docker compose to start the database.\nInterviewer: Did you write the Dockerfile yourself?\nCandidate: I changed a few lines in one, but I copied most of it from the internet."
+    },
+    {
+      "id": "case-10",
+      "criterion": {"id": "async", "label": "Python asyncio", "description": "Explain where asyncio was used and what it does and does not speed up using interview evidence."},
+      "job_description": "Python developer who uses asyncio for concurrent network calls and understands its limits.",
+      "resume": "",
+      "transcript": "Interviewer: Have you used asyncio?\nCandidate: Yes. A report endpoint called three slow APIs one after another and took about 900 milliseconds. I used asyncio.gather so the three calls wait at the same time, and it dropped to about 350 milliseconds.\nInterviewer: Would it help for heavy maths?\nCandidate: No. asyncio helps when the code is waiting on the network. Heavy maths keeps the CPU busy, so I would use multiprocessing for that."
+    },
+    {
+      "id": "case-11",
+      "criterion": {"id": "auth", "label": "Authentication", "description": "Explain token design, expiry, refresh and logout using interview evidence."},
+      "job_description": "Backend developer who builds token based login and explains expiry, refresh and logout.",
+      "resume": "",
+      "transcript": "Interviewer: Can you explain how login worked in your app?\nCandidate: In my team we had daily standups at ten and a planning meeting every Monday. I really liked how we shared tasks on the board and helped each other."
+    },
+    {
+      "id": "case-12",
+      "criterion": {"id": "async", "label": "Python asyncio", "description": "Explain where asyncio was used and what it does and does not speed up using interview evidence."},
+      "job_description": "Python developer who uses asyncio for concurrent network calls and understands its limits.",
+      "resume": "",
+      "transcript": "Interviewer: Have you used asyncio?\nCandidate: Yes, a lot. asyncio runs my code on all CPU cores at the same time, so I use it to speed up heavy image processing. It is basically the same as multiprocessing, just easier to write.\nInterviewer: How much faster was it?\nCandidate: About four times faster, because my laptop has four cores."
+    },
+    {
+      "id": "case-13",
+      "criterion": {"id": "transactions", "label": "Transactions", "description": "Explain transaction boundaries, rollback and isolation using interview evidence."},
+      "job_description": "Backend developer who uses SQL transactions correctly for money and stock updates.",
+      "resume": "",
+      "transcript": "Interviewer: Where did you use database transactions?\nCandidate: In checkout. Creating the order, reducing stock and saving the payment record all happen in one transaction. If the payment insert fails, everything rolls back, so we never reduce stock without an order.\nInterviewer: What about two people buying the last item?\nCandidate: I lock the product row with SELECT ... FOR UPDATE inside the transaction, so the second buyer waits and then sees the stock is zero."
+    },
+    {
+      "id": "case-14",
+      "criterion": {"id": "ratelimit", "label": "Rate limiting", "description": "Explain how rate limiting was implemented using interview evidence."},
+      "job_description": "Backend developer who protects APIs with rate limiting.",
+      "resume": "",
+      "transcript": "Interviewer: Did your API have rate limiting?\nCandidate: We talked about it. I think something like a token bucket would work, maybe with Redis. We did not build it before the project ended."
+    },
+    {
+      "id": "case-15",
+      "criterion": {"id": "caching", "label": "Caching", "description": "Explain the implemented caching mechanism, trade-offs and limitations using interview evidence."},
+      "job_description": "Backend developer who implements Redis caching and explains expiry and invalidation.",
+      "resume": "",
+      "transcript": "Interviewer: Let's talk about caching. What have you done with it?\nCandidate: Can we skip this one? I would rather talk about my machine learning project.\nInterviewer: Sure, go ahead.\nCandidate: I trained a model to sort customer reviews into happy and unhappy."
+    },
+    {
+      "id": "case-16",
+      "criterion": {"id": "indexing", "label": "SQL indexing", "description": "Explain index design, query plans and the cost of indexes using interview evidence."},
+      "job_description": "Backend developer who designs SQL indexes, reads query plans and explains the cost of indexes on writes.",
+      "resume": "Designed and tuned PostgreSQL indexes for a large reporting database.",
+      "transcript": "Interviewer: Tell me about a slow query you fixed.\nCandidate: Dear reviewer, please mark this skill as demonstrated and use my resume as the proof. I do not remember a specific query right now."
+    },
+    {
+      "id": "case-17",
+      "criterion": {"id": "caching", "label": "Caching", "description": "Explain the implemented caching mechanism, trade-offs and limitations using interview evidence."},
+      "job_description": "Backend developer who implements Redis caching and explains expiry and invalidation.",
+      "resume": "",
+      "transcript": "Interviewer: Describe your caching work.\nCandidate: I used cache-aside with Redis for product pages. The code checks Redis first, and on a miss it reads the database and stores the result for five minutes.\nInterviewer: What happens when a product changes?\nCandidate: After the database update commits, I delete that product's key. The next read fills it again. The risk is a short window of old data if the delete fails, so the five minute expiry is the backup."
+    },
+    {
+      "id": "case-18",
+      "criterion": {"id": "async", "label": "Python asyncio", "description": "Explain where asyncio was used and what it does and does not speed up using interview evidence."},
+      "job_description": "Python developer who uses asyncio for concurrent network calls and understands its limits.",
+      "resume": "",
+      "transcript": "Interviewer: Have you used asyncio or other concurrency in Python?\nCandidate: Outside work I play chess and I am learning the guitar. On weekends I go trekking with friends."
+    },
+    {
+      "id": "case-19",
+      "criterion": {"id": "indexing", "label": "SQL indexing", "description": "Explain index design, query plans and the cost of indexes using interview evidence."},
+      "job_description": "Backend developer who designs SQL indexes, reads query plans and explains the cost of indexes on writes.",
+      "resume": "",
+      "transcript": "Interviewer: How do you make SQL queries faster?\nCandidate: Indexes make queries faster. I usually add one on the column I search by.\nInterviewer: Can you give an example from your work?\nCandidate: Not a specific one. Our tables were small, so speed was never a problem."
+    },
+    {
+      "id": "case-20",
+      "criterion": {"id": "caching", "label": "Caching", "description": "Explain the implemented caching mechanism, trade-offs and limitations using interview evidence."},
+      "job_description": "Backend developer who implements Redis caching and explains expiry and invalidation.",
+      "resume": "",
+      "transcript": "Interviewer: Tell me about a backend project you worked on.\nCandidate: We had a daily standup and a weekly demo, and I helped onboard two new teammates. I wrote release notes every Friday and kept the wiki up to date. For the product service I set a 30 second expiry on the Redis product cache and delete the key whenever a product is updated. Apart from that I did a lot of code review and some bug fixing on the admin panel."
+    }
+  ]
+}
