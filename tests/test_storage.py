@@ -85,6 +85,20 @@ class StorageContract:
         self.assertIsNone(self.repository.get_run(self.run_id, owner_id="bob"))
         self.assertIsNotNone(self.repository.get_run(self.run_id, owner_id="alice"))
 
+    def test_corrections_append_and_delete_are_owner_and_kind_scoped(self):
+        kind = "post_interview_review"
+        self.repository.save_run(self.run_id, kind, "private", {"status": "complete"}, owner_id="alice")
+        first, second = {"criterion_id": "c1", "human_status": "not_assessed"}, {"criterion_id": "c1", "human_status": "demonstrated"}
+        self.assertIsNone(self.repository.add_correction(self.run_id, kind, first, owner_id="bob"))
+        self.assertIsNone(self.repository.add_correction(self.run_id, "research", first, owner_id="alice"))
+        self.repository.add_correction(self.run_id, kind, first, owner_id="alice")
+        result = self.repository.add_correction(self.run_id, kind, second, owner_id="alice")
+        self.assertEqual(result["corrections"], [first, second])
+        self.assertEqual(self.reopened().get_run(self.run_id, owner_id="alice")["result"]["corrections"], [first, second])
+        self.assertFalse(self.repository.delete_run(self.run_id, kind, owner_id="bob"))
+        self.assertTrue(self.repository.delete_run(self.run_id, kind, owner_id="alice"))
+        self.assertIsNone(self.repository.get_run(self.run_id, owner_id="alice"))
+
     def setUp(self):
         self.repository = self.make_repository()
         self.client = Mock()

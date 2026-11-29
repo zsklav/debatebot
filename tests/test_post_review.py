@@ -310,3 +310,47 @@ class ReviewRouteTests(unittest.TestCase):
         path='/api/reviews/'+first.json()['run_id']
         self.assertEqual(self.client.get(path,headers=self.headers).status_code,200)
         self.assertEqual(self.client.get(path,headers={'x-test-owner':'bob'}).status_code,404)
+
+    def sample(self):
+        real = evaluate
+        with patch('app.review.routes.evaluate', side_effect=lambda *a,**k:real(*a,encoder=Encoder(),**k)):
+            return self.client.post('/api/reviews/demo',json={},headers=self.headers).json()
+
+    def test_human_correction_is_kept_beside_ai_finding_and_owner_scoped(self):
+        report = self.sample()
+        criterion = report['criteria'][0]['id']
+        path = f"/api/reviews/{report['run_id']}/corrections"
+        body = {'criterion_id': criterion, 'status': 'needs_verification', 'reason': 'Ask for a concrete invalidation example.'}
+        self.assertEqual(self.client.post(path, json=body, headers={'x-test-owner':'bob'}).status_code, 404)
+        self.assertEqual(self.client.post(path, json={**body, 'reason': 'short'}, headers=self.headers).status_code, 422)
+        self.assertEqual(self.client.post(path, json={**body, 'criterion_id': 'other'}, headers=self.headers).status_code, 422)
+        updated = self.client.post(path, json=body, headers=self.headers).json()
+        correction = updated['corrections'][0]
+        self.assertEqual(correction['human_status'], 'needs_verification')
+        self.assertEqual(correction['ai_status'], report['final']['findings'][0]['status'])
+        self.assertEqual(updated['final'], report['final'])  # The AI finding itself is unchanged.
+        again = self.client.get(f"/api/reviews/{report['run_id']}", headers=self.headers).json()
+        self.assertEqual(len(again['corrections']), 1)
+        self.assertEqual(len(self.sample()['corrections']), 1)  # A cached rerun cannot hide the correction.
+
+    def test_delete_removes_report_for_owner_only_and_clears_cached_copy(self):
+        report = self.sample()
+        path = f"/api/reviews/{report['run_id']}"
+        self.assertEqual(self.client.delete(path, headers={'x-test-owner':'bob'}).status_code, 404)
+        self.assertEqual(self.client.delete(path, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)
+        self.assertEqual(self.client.delete(path, headers=self.headers).status_code, 404)
+        self.assertNotEqual(self.sample()['run_id'], report['run_id'])  # A new run, not the deleted cache entry.
+
+
+class HybridSearchTests(unittest.TestCase):
+    def test_bm25_finds_exact_terms_and_ignores_unrelated_text(self):
+        from app.review.evidence import bm25_rank
+        texts = ['I set a Redis cache with a TTL.', 'We had standups every day.', 'Redis Redis keys expire.']
+        self.assertEqual(bm25_rank('Redis cache', texts, ['a', 'b', 'c'])[0], 'a')
+        self.assertNotIn('b', bm25_rank('Redis cache', texts, ['a', 'b', 'c']))
+
+    def test_fusion_lifts_items_high_in_either_list(self):
+        from app.review.evidence import fuse
+        self.assertEqual(fuse([['x', 'y', 'z'], ['z', 'w']])[:2], ['z', 'x'])
+        self.assertEqual(fuse([['x', 'y'], []]), ['x', 'y'])

@@ -46,3 +46,16 @@ class AnalysisCache:
         finally:
             with self.lock:
                 self.pending.pop(key, None)
+
+    def replace(self, matches, result):
+        """Swap in a newer copy of a cached result (same expiry), such as one with corrections."""
+        with self.lock:
+            for key, (expiry, old) in list(self.entries.items()):
+                if matches(old):
+                    self.entries[key] = (expiry, deepcopy(result))
+
+    def discard(self, matches):
+        """Drop cached results for which matches(result) is true, such as a deleted record."""
+        with self.lock:
+            for key in [k for k, (_, result) in self.entries.items() if matches(result)]:
+                del self.entries[key]
