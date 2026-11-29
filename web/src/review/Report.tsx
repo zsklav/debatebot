@@ -25,12 +25,12 @@ export default function Report({ report, onCorrect, onDelete }: Props) {
           <button onClick={onDelete} className="btn-ghost ml-auto py-1.5 text-xs"><Trash2 size={14} /> Delete</button>
         )}
       </div>
-      {report.demo && <Notice>Sample report. Outputs are scripted; no model was called.</Notice>}
-      {report.status !== "complete" && <Notice>Partial review. One step failed, so there is no combined assessment.</Notice>}
+      {report.demo && <Notice>Sample · scripted outputs</Notice>}
+      {report.status !== "complete" && <Notice>Partial review</Notice>}
 
       {report.final && (
         <>
-          <p className="text-sm leading-relaxed text-ink/90">{report.final.summary}</p>
+          <p className="text-sm leading-relaxed text-ink/90">{report.final.summary.replace(/^SYNTHETIC DEMO:\s*/, "")}</p>
           <div className="grid gap-3 2xl:grid-cols-2">
             {report.final.findings.map(finding => (
               <FindingCard key={finding.criterion_id} finding={finding} label={labels[finding.criterion_id]}
@@ -56,7 +56,6 @@ export default function Report({ report, onCorrect, onDelete }: Props) {
       <Section title="Run details">
         <p className="mb-2 text-xs text-muted">Report {report.run_id ?? "unsaved"} · {report.storage ?? "unknown"} storage</p>
         <pre className="max-h-80 overflow-auto rounded-md bg-page p-3 text-[11px] text-muted">{JSON.stringify(report.audit, null, 2)}</pre>
-        <p className="mt-2 text-xs text-muted">{report.scope}</p>
       </Section>
     </div>
   );
@@ -84,13 +83,13 @@ function FindingCard({ finding, label, report, onCorrect }: {
       {flags.map(flag => (
         <p key={flag.source_id + flag.quote} className="mt-3 flex gap-2 rounded-md bg-warn/10 p-2.5 text-xs text-warn">
           <TriangleAlert size={14} className="mt-0.5 shrink-0" />
-          <span>Check meaning ({flag.reasons.join(", ").replaceAll("_", " ")}): “{flag.sentence}”</span>
+          <span title={flag.sentence}>Check meaning · {flag.reasons.join(", ").replaceAll("_", " ")}</span>
         </p>
       ))}
       {corrections.map(c => (
         <p key={c.at} className="mt-3 flex gap-2 rounded-md bg-good/10 p-2.5 text-xs text-good">
           <UserCheck size={14} className="mt-0.5 shrink-0" />
-          <span>Your decision: {statusText(c.human_status)} (AI: {c.ai_status ? statusText(c.ai_status) : "none"}). {c.reason}</span>
+          <span>Reviewer decision: {statusText(c.human_status)} · {c.reason}</span>
         </p>
       ))}
       {onCorrect && report.run_id && <Decision onSave={(s, r) => onCorrect(finding.criterion_id, s, r)} />}
@@ -106,10 +105,10 @@ function Decision({ onSave }: { onSave: (status: Status, reason: string) => void
       <select aria-label="Your decision" className="field w-auto" value={status} onChange={e => setStatus(e.target.value as Status)}>
         {STATUSES.map(s => <option key={s} value={s}>{statusText(s)}</option>)}
       </select>
-      <input aria-label="Reason" className="field min-w-48 flex-1" maxLength={500} placeholder="Reason (10+ characters)"
+      <input aria-label="Reason" className="field min-w-48 flex-1" maxLength={500} placeholder="Reason"
              value={reason} onChange={e => setReason(e.target.value)} />
       <button className="btn-ghost" disabled={reason.trim().length < 10} onClick={() => { onSave(status, reason); setReason(""); }}>
-        Save decision
+        Save
       </button>
     </div>
   );

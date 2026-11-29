@@ -67,7 +67,7 @@ export default function MeetPanel({ onPrepared, refreshKey }: { onPrepared: (dat
     <section className="card space-y-3 p-4">
       <h3 className="flex items-center gap-2 text-sm font-semibold"><Video size={15} /> Google Meet</h3>
       <p className="text-xs text-muted">
-        {!status ? "Checking…" : status.connected ? "Connected · read-only" : status.configured ? "Not connected" : "Needs OAuth setup (docs/GOOGLE_MEET_SETUP.md)"}
+        {!status ? "" : status.connected ? "Connected" : status.configured ? "Not connected" : "Not configured"}
       </p>
       <div className="flex flex-wrap gap-2">
         {status?.connected

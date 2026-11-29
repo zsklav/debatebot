@@ -53,7 +53,7 @@ export default function ImportFlow({ input, setInput, context, autoPreview, run,
     <div className="grid gap-6 2xl:grid-cols-2">
       <section className="card space-y-4 p-5">
         <h2 className="text-sm font-semibold">Transcript</h2>
-        {context && <p className="text-xs text-muted">{context.provider === "demo" ? "Sample Meet transcript (synthetic)" : "Google Meet transcript"}</p>}
+        {context && <p className="text-xs text-muted">{context.provider === "demo" ? "Sample Meet import" : "Google Meet"}</p>}
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-48 flex-1">
             <label className="label" htmlFor="title">Title</label>
@@ -72,13 +72,12 @@ export default function ImportFlow({ input, setInput, context, autoPreview, run,
         <textarea aria-label="Transcript" className="field font-mono text-[13px]" rows={16} maxLength={60000} value={input.content}
                   placeholder={"[00:12] Interviewer: Describe your caching implementation.\n[00:19] Candidate: I added Redis with a 60-second TTL…"}
                   onChange={e => setInput({ ...input, content: e.target.value })} />
-        <p className="text-xs text-muted">Text, VTT or Meet JSON, up to 60,000 characters. Reading it makes no model call.</p>
         <button className="btn-ghost" disabled={busy || input.content.trim().length < 30} onClick={loadPreview}><Eye size={15} /> Preview</button>
       </section>
 
       <section className="card space-y-4 p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold"><Users size={15} /> Speakers</h2>
-        {!current ? <p className="text-sm text-muted">Preview the transcript to confirm who is who.</p> : (
+        {!current ? <p className="text-sm text-muted">—</p> : (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
               {current.speakers.map(name => (
@@ -91,7 +90,7 @@ export default function ImportFlow({ input, setInput, context, autoPreview, run,
                 </div>
               ))}
             </div>
-            {!(assigned && candidates === 1) && <p className="text-xs text-warn">Give every speaker a role, with exactly one candidate.</p>}
+            {!(assigned && candidates === 1) && <p className="text-xs text-warn">One candidate required</p>}
             <Turns turns={current.turns} />
             <button className="btn-primary" disabled={busy || !assigned || candidates !== 1} onClick={save}><Save size={15} /> Save notebook</button>
           </>

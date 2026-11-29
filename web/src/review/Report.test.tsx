@@ -15,7 +15,7 @@ describe("Report", () => {
     const { container } = render(<Report report={base} />);
     expect(container.querySelector("script, img[src='x']")).toBeNull();
     expect(container.textContent).toContain("<script>alert(1)</script>");
-    expect(container.textContent).toContain("Sample report");
+    expect(container.textContent).toContain("Sample");
   });
 
   it("partial reports say so and show no combined finding", () => {
@@ -27,7 +27,7 @@ describe("Report", () => {
   it("shows corrections and meaning warnings only with the decision controls", () => {
     const report = { ...base, corrections: [{ criterion_id: "c1", ai_status: "needs_verification" as const,
       human_status: "demonstrated" as const, reason: "Gave a concrete TTL example.", by: "u", at: "t" }] };
-    expect(render(<Report report={report} onCorrect={() => {}} />).container.textContent).toContain("Your decision: Demonstrated");
+    expect(render(<Report report={report} onCorrect={() => {}} />).container.textContent).toContain("Reviewer decision: Demonstrated");
   });
 });
 
@@ -44,8 +44,10 @@ describe("How it worked", () => {
         quote_checks: [{ who: "Reviewer 2", passed: false, quotes: 0, detail: "cited a non-Candidate turn" }],
         judge_adjustments: [{ criterion_id: "c1", from: "agreed", to: "proposed_resolution" }],
       } };
-    const text = render(<Report report={report} />).container.textContent ?? "";
-    for (const part of ["LangGraph run", "skipped: no skill needs verification", "0.77", "No shared words",
-                        "cited a non-Candidate turn", "so code set", "Why sixty seconds?"]) expect(text).toContain(part);
+    const { container } = render(<Report report={report} />);
+    const text = container.textContent ?? "";
+    for (const part of ["Pipeline", "Split transcript", "Follow-up questions", "0.77", "Semantic", "BM25", "Fused",
+                        "Reviewer 2 rejected", "agreed → proposed resolution", "Why sixty seconds?"]) expect(text).toContain(part);
+    expect(container.querySelector("[title='no skill needs verification']")).not.toBeNull();
   });
 });

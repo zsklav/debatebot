@@ -37,7 +37,7 @@ export default function ReviewPage() {
   useEffect(() => {
     api<ReviewSettings>("/api/reviews/configuration").then(setSettings).catch(e => setMessage(e.message));
     const saved = new URLSearchParams(window.location.search).get("report");
-    if (saved) return void run(async () => show(await api<ReportData>(`/api/reviews/${encodeURIComponent(saved)}`), "Saved report opened. No model call."));
+    if (saved) return void run(async () => show(await api<ReportData>(`/api/reviews/${encodeURIComponent(saved)}`)));
     const id = new URLSearchParams(window.location.search).get("notebook");
     if (id) run(async () => {
       const n = await api<{ id: string; document: { title: string; transcript: string } }>(`/api/notebooks/${encodeURIComponent(id)}`);
@@ -77,7 +77,7 @@ export default function ReviewPage() {
 
   const correct = (criterionId: string, status: Status, reason: string) => run(async () => {
     show(await api<ReportData>(`/api/reviews/${encodeURIComponent(reportId)}/corrections`, "POST",
-      { criterion_id: criterionId, status, reason }), "Decision saved next to the AI finding.");
+      { criterion_id: criterionId, status, reason }), "Saved.");
   });
   const remove = () => {
     if (!window.confirm("Delete this report? This cannot be undone.")) return;
@@ -91,12 +91,12 @@ export default function ReviewPage() {
     <div className="flex min-h-screen flex-col">
       <header className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b border-line bg-page/95 px-8 py-4 backdrop-blur">
         <h1 className="mr-auto text-lg font-semibold">Review</h1>
-        <form className="flex gap-2" onSubmit={e => { e.preventDefault(); run(async () => show(await api<ReportData>(`/api/reviews/${encodeURIComponent(reportId.trim())}`), "Saved report opened. No model call.")); }}>
+        <form className="flex gap-2" onSubmit={e => { e.preventDefault(); run(async () => show(await api<ReportData>(`/api/reviews/${encodeURIComponent(reportId.trim())}`))); }}>
           <input aria-label="Report ID" className="field w-64 py-1.5" placeholder="Report ID" value={reportId} onChange={e => setReportId(e.target.value)} />
           <button className="btn-ghost py-1.5" disabled={busy || !reportId.trim()}><FolderOpen size={15} /> Open</button>
         </form>
         <button className="btn-ghost py-1.5" disabled={busy}
-                onClick={() => run(async () => show(await api<ReportData>("/api/reviews/demo", "POST")), "Running the sample through search and the review graph…")}>
+                onClick={() => run(async () => show(await api<ReportData>("/api/reviews/demo", "POST")), "Running sample…")}>
           <FlaskConical size={15} /> Try a sample
         </button>
       </header>
@@ -118,14 +118,14 @@ export default function ReviewPage() {
             </div>
             <Field label="Job description" id="job">
               <textarea id="job" className="field" rows={3} minLength={20} maxLength={3000} value={job}
-                        placeholder="The role and what it involves" onChange={e => setJob(e.target.value)} />
+                         onChange={e => setJob(e.target.value)} />
             </Field>
             <Field label={notebook ? `Transcript · from notebook “${notebook.title}”` : "Transcript"} id="transcript">
               <textarea id="transcript" className="field font-mono text-[13px]" rows={10} maxLength={60000} value={transcript}
                         placeholder={"[00:12] Interviewer: How did you implement caching?\n[00:19] Candidate: I used Redis with a 60-second TTL…"}
                         onChange={e => { setTranscript(e.target.value); setNotebook(null); }} />
             </Field>
-            <Field label="Resume (optional, kept apart from proof)" id="resume">
+            <Field label="Resume (optional)" id="resume">
               <textarea id="resume" className="field" rows={2} maxLength={4000} value={resume} onChange={e => setResume(e.target.value)} />
             </Field>
           </Panel>
@@ -136,7 +136,7 @@ export default function ReviewPage() {
                 <input aria-label={`Skill ${i + 1}`} className="field" maxLength={70} placeholder="Skill" value={skill.label}
                        onChange={e => setSkills(s => s.map((x, j) => j === i ? { ...x, label: e.target.value } : x))} />
                 <textarea aria-label={`Skill ${i + 1} rubric`} className="field" rows={2} maxLength={300} value={skill.description}
-                          placeholder="What evidence would show this skill?"
+                          placeholder="Rubric"
                           onChange={e => setSkills(s => s.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} />
               </div>
             ))}
@@ -151,25 +151,25 @@ export default function ReviewPage() {
                       onClick={() => run(async () => {
                         const data = await api<{ sources: Source[] }>("/api/reviews/prepare", "POST", payload);
                         setPreview({ key, sources: data.sources }); setMessage("");
-                      }, "Splitting the transcript…")}>
+                      }, "Preparing…")}>
                 <Eye size={15} /> Preview sources
               </button>
               <button className="btn-primary ml-auto" disabled={!canRun}
                       onClick={() => run(async () => show(await api<ReportData>("/api/reviews/run", "POST",
                         { ...payload, consent_to_external_processing: true, evidence_confirmed: true })),
-                        "Two reviewers and a judge are reading the evidence. Up to 4 model calls.")}>
+                        "Reviewing…")}>
                 <Play size={15} /> Run review
               </button>
             </div>
             <label className={`flex items-start gap-2.5 text-sm ${previewed ? "text-ink" : "text-muted"}`}>
               <input type="checkbox" className="mt-1 accent-[var(--color-accent)]" disabled={!previewed} checked={consent}
                      onChange={e => setConsent(e.target.checked)} />
-              I checked the sources and may send them to the model providers below.
+              Sources reviewed
             </label>
             <p className="text-xs text-muted">
-              {!settings ? "Checking models…" : settings.configured
-                ? `${settings.models.map(m => m.model).join(" · ")}${settings.daily_limit ? ` · ${settings.daily_remaining} of ${settings.daily_limit} left today` : ""}`
-                : "No models connected, so only the sample works here."}
+              {!settings ? "" : settings.configured
+                ? `${settings.models.map(m => m.model).join(" · ")}${settings.daily_limit ? ` · ${settings.daily_remaining}/${settings.daily_limit} today` : ""}`
+                : "Live models off · sample only"}
             </p>
           </Panel>
           {message && (
@@ -183,7 +183,7 @@ export default function ReviewPage() {
           {report ? <Report report={report} onCorrect={correct} onDelete={remove} />
             : previewed ? (
               <div className="space-y-3">
-                <h2 className="text-lg font-semibold">Sources to send</h2>
+                <h2 className="text-lg font-semibold">Sources</h2>
                 <Sources sources={preview.sources} />
               </div>
             ) : <Empty />}
@@ -214,7 +214,6 @@ function Empty() {
       <div>
         <ScanSearch size={34} className="mx-auto mb-3 text-accent" />
         <p className="text-sm font-medium">No report yet</p>
-        <p className="mt-1 text-sm text-muted">Fill in the interview, preview the sources, then run. Or try the sample.</p>
       </div>
     </div>
   );
