@@ -225,8 +225,12 @@ def main(argv=None):
         print(meaning_check_text(cases, key))
         return
     done = saved["runs"].setdefault(args.run, {})
-    # Partial cases are run again: a missing reviewer is a provider failure, not an answer.
-    todo = [c for c in cases if done.get(c["id"], {}).get("status") != "complete"][: max(args.max_requests // 3, 0)]
+    # Rerun only cases cut short by the provider (limits, outages). A reviewer whose output
+    # failed the quote check is a real result, so rerunning it would only waste requests.
+    def unfinished(case_id):
+        result = done.get(case_id)
+        return result is None or any("ReviewProviderError" in kind for kind in result["failure_kinds"].values())
+    todo = [c for c in cases if unfinished(c["id"])][: max(args.max_requests // 3, 0)]
     print(f"{len(cases)} cases; {len(done)} done in {args.run}; next {len(todo)} cases, up to {3 * len(todo)} model requests.")
     if not args.live:
         print("Dry run: no model request sent. Add --live to run.")
@@ -244,6 +248,7 @@ def main(argv=None):
         old = done.get(case["id"], {}).get("outputs", {})
         if result["status"] != "complete":  # A failed retry must not erase an earlier valid answer.
             result["outputs"] = {s: result["outputs"][s] or old.get(s) for s in SYSTEMS}
+        result["models"] = [route.model for route in routes]  # Models can change between batches.
         done[case["id"]] = result
         saved["recorded_at"] = datetime.now(timezone.utc).isoformat()
         args.output.parent.mkdir(parents=True, exist_ok=True)
