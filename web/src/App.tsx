@@ -4,6 +4,7 @@ import { api } from "./api";
 import type { Identity } from "./types";
 import SignIn from "./SignIn";
 import ReviewPage from "./review/ReviewPage";
+import NotebookPage from "./notebook/NotebookPage";
 
 const NAV = [
   { href: "/review", label: "Review", icon: Scale },
@@ -54,7 +55,7 @@ export default function App() {
         </div>
       </aside>
       <main className="min-w-0 flex-1">
-        <ReviewPage key={identity.user?.id} />
+        {here.startsWith("/notebook") ? <NotebookPage key={identity.user?.id} /> : <ReviewPage key={identity.user?.id} />}
       </main>
     </div>
   );
