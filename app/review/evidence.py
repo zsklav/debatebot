@@ -159,18 +159,20 @@ def retrieve(payload, sources, encoder=None, trace=None):
             # A terse answer needs its question for interpretation. Questions
             # provide context but cannot themselves prove candidate competency.
             candidates = list(selected.values())
+            # Prompt budget: 13 sources for up to 3 skills; claim checks with more criteria get up to 30.
+            cap = 13 if len(payload.criteria) <= 3 else 30
             positions = {source.id:i for i, source in enumerate(sources)}
             for candidate in candidates:
                 for previous in reversed(sources[:positions[candidate.id]]):
                     if previous.speaker == "Interviewer":
-                        if len(selected) < 12:
+                        if len(selected) < cap - 1:
                             selected[previous.id] = previous
                         break
             # Resume assertions remain explicitly separate, not demonstration.
             for source in sources:
-                if source.kind == "resume" and len(selected) < 13:
+                if source.kind == "resume" and len(selected) < cap:
                     selected[source.id] = source
-            chosen = list(selected.values())[:13]
+            chosen = list(selected.values())[:cap]
             if trace is not None:
                 trace.update(indexed=len(documents), embedding_model=getattr(encoder, "model_name", type(encoder).__name__),
                              added_context=[s.id for s in chosen if s.speaker != "Candidate"], method=RETRIEVAL)

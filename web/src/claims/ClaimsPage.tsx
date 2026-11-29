@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft, ArrowRight, Check, ChevronDown, CircleCheck, CircleDashed, CircleHelp, FileText, FlaskConical,
+  ArrowLeft, ArrowRight, Check, ChevronDown, Code as CodeIcon, ExternalLink, GitFork, CircleCheck, CircleDashed, CircleHelp, FileText, FlaskConical,
   Loader2, MessageCircleQuestion, Quote, RotateCcw, Trash2, Upload,
 } from "lucide-react";
 import { api, stream } from "../api";
@@ -12,19 +12,31 @@ const LOOK: Record<Status, { text: string; className: string; Icon: typeof Circl
   needs_verification: { text: "Needs proof", className: "text-warn", Icon: CircleHelp },
   not_assessed: { text: "Not discussed", className: "text-off", Icon: CircleDashed },
 };
-const STAGES = ["Resume", "Claims", "Interview", "Analysis", "Results"];
+const STAGES = ["Resume", "Claims", "Code", "Interview", "Analysis", "Results"];
+const CODE_LOOK: Record<CodeMatch["status"], { text: string; className: string }> = {
+  in_code: { text: "In code", className: "text-good" },
+  partial: { text: "Partly in code", className: "text-warn" },
+  readme_only: { text: "Docs only", className: "text-warn" },
+  not_found: { text: "Not found", className: "text-off" },
+};
 // Graph nodes in app/review/council.py, in order, with the name shown while they run.
 const NODES: [string, string][] = [["ingest", "Reading the interview"], ["retrieve", "Searching for evidence"],
   ["reviewers", "Two reviewers assessing"], ["adjudicate", "Judge reconciling"], ["follow_up", "Writing follow-up questions"]];
 const PACE_MS = 450; // Fast steps still stay on screen long enough to read.
 
-type Step = "resume" | "parsing" | "claims" | "interview" | "analysis" | "results";
+type Step = "resume" | "parsing" | "claims" | "code" | "scanning" | "interview" | "analysis" | "results";
+type CodeMatch = { claim: string; status: "in_code" | "partial" | "readme_only" | "not_found"; file?: string; line_number?: number; line?: string };
+type CodeResult = {
+  repos: { name: string; fork: boolean; language?: string | null; files_scanned: number }[];
+  claims: CodeMatch[]; links: { url: string; ok: boolean; detail: string }[]; demo: boolean;
+};
 type Loaded = { name: string; text: string };
 type NodeState = "waiting" | "running" | "done" | "skipped";
 type Event = { type: "step"; step: string; state: "start" | "end"; ms?: number }
   | { type: "result"; report: Report } | { type: "error"; detail: string };
 
-const stage = (step: Step) => ({ resume: 0, parsing: 0, claims: 1, interview: 2, analysis: 3, results: 4 })[step];
+const stage = (step: Step) => ({ resume: 0, parsing: 0, claims: 1, code: 2, scanning: 2, interview: 3, analysis: 4, results: 5 })[step];
+const shortFile = (file?: string) => file?.split("/").slice(2).join("/") ?? "";
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const toBase64 = (file: File) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader();
@@ -46,6 +58,10 @@ export default function ClaimsPage() {
   const [nodes, setNodes] = useState<Record<string, { state: NodeState; ms?: number }>>({});
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
+  const [maxClaims, setMaxClaims] = useState(8);
+  const [repoUrl, setRepoUrl] = useState("");
+  const [links, setLinks] = useState<string[]>([]);
+  const [code, setCode] = useState<CodeResult | null>(null);
   const queue = useRef<Event[]>([]);
 
   useEffect(() => {
@@ -80,6 +96,9 @@ export default function ClaimsPage() {
         wait(1100)]);
       if (!data.claims.length) throw new Error("No claims found. Claims are resume lines that start with a verb, like “Built…”.");
       setResume({ name, text: data.resume }); setClaims(data.claims); setPicked(data.claims.slice(0, data.max_claims));
+      setMaxClaims(data.max_claims); setCode(null);
+      const found = await api<{ repos: string[]; links: string[] }>("/api/reviews/claims/links", "POST", { resume: data.resume });
+      setRepoUrl(found.repos[0] ?? ""); setLinks(found.links);
       setStep("claims");
     } catch (e) {
       setError((e as Error).message); setStep("resume");
@@ -93,6 +112,20 @@ export default function ClaimsPage() {
     await readResume("asha_rao_resume.txt", textToBase64(files.resume));
   }
 
+  async function scanCode() {
+    setError(""); setStep("scanning");
+    try {
+      const [result] = await Promise.all([
+        sample ? api<CodeResult>("/api/reviews/claims/code/sample", "POST")
+               : api<CodeResult>("/api/reviews/claims/code", "POST", { repos: repoUrl.trim() ? [repoUrl.trim()] : [], links, claims: picked }),
+        wait(1200)]);
+      setCode({ ...result, claims: result.claims.filter(c => picked.includes(c.claim)) });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setStep("code");
+  }
+
   function analyse() {
     setError(""); setNodes({}); queue.current = []; setStep("analysis");
     const path = sample ? "/api/reviews/claims/demo/stream" : "/api/reviews/claims/check/stream";
@@ -103,7 +136,8 @@ export default function ClaimsPage() {
 
   function restart() {
     setStep("resume"); setResume(null); setClaims([]); setPicked([]); setTranscript(null); setSample(false);
-    setConsent(false); setReport(null); setError(""); window.history.replaceState(null, "", "/check");
+    setConsent(false); setReport(null); setError(""); setCode(null); setRepoUrl(""); setLinks([]);
+    window.history.replaceState(null, "", "/check");
   }
 
   const remove = async () => {
@@ -138,7 +172,7 @@ export default function ClaimsPage() {
               {claims.map(claim => {
                 const on = picked.includes(claim);
                 return (
-                  <button key={claim} onClick={() => setPicked(p => on ? p.filter(c => c !== claim) : p.length < 5 ? [...p, claim] : p)}
+                  <button key={claim} onClick={() => setPicked(p => on ? p.filter(c => c !== claim) : p.length < maxClaims ? [...p, claim] : p)}
                           className={`flex w-full items-start gap-3 rounded-md border px-4 py-3 text-left text-sm ${on ? "border-accent/50 bg-accent/5" : "border-line text-muted"}`}>
                     <span className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded border ${on ? "border-accent bg-accent text-page" : "border-line"}`}>
                       {on && <Check size={11} strokeWidth={3} />}
@@ -148,7 +182,38 @@ export default function ClaimsPage() {
                 );
               })}
             </div>
-            <Nav back={restart} next={() => setStep("interview")} disabled={!picked.length} label={`Check ${picked.length} claim${picked.length === 1 ? "" : "s"}`} />
+            <p className="mt-3 text-xs text-muted">{picked.length} of {maxClaims} selected</p>
+            <Nav back={restart} next={() => setStep("code")} disabled={!picked.length} label={`Check ${picked.length} claim${picked.length === 1 ? "" : "s"}`} />
+          </Screen>
+        )}
+
+        {step === "code" && (
+          <Screen title="Check the code">
+            {!code ? (
+              <>
+                <label className="label" htmlFor="repo">GitHub repository</label>
+                <input id="repo" className="field" placeholder="https://github.com/owner/repository" value={repoUrl}
+                       disabled={sample} onChange={e => setRepoUrl(e.target.value)} />
+                {links.length > 0 && <p className="mt-3 text-xs text-muted">Links to check: {links.join(", ")}</p>}
+              </>
+            ) : <CodeSummary code={code} />}
+            <div className="mt-8 flex items-center">
+              <button onClick={() => setStep("claims")} className="flex items-center gap-1.5 text-sm text-muted hover:text-ink"><ArrowLeft size={15} /> Back</button>
+              {!code ? (
+                <span className="ml-auto flex gap-2">
+                  <button className="btn-ghost" onClick={() => setStep("interview")}>Skip</button>
+                  <button className="btn-primary px-5" disabled={!repoUrl.trim() && !links.length} onClick={scanCode}>
+                    <CodeIcon size={15} /> Check code
+                  </button>
+                </span>
+              ) : <button className="btn-primary ml-auto px-5" onClick={() => setStep("interview")}>Continue <ArrowRight size={15} /></button>}
+            </div>
+          </Screen>
+        )}
+
+        {step === "scanning" && (
+          <Screen title="Checking the code">
+            <Progress items={[["Reading the repository", "running"], ["Matching claims to code", "waiting"], ["Opening demo links", "waiting"]]} />
           </Screen>
         )}
 
@@ -166,7 +231,7 @@ export default function ClaimsPage() {
                   <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> Send to AI models
                 </label>
               : settings && <p className="mt-5 text-sm text-muted">Live analysis is off on this server. Use the sample files.</p>)}
-            <Nav back={() => setStep("claims")} next={analyse} label="Analyze"
+            <Nav back={() => setStep("code")} next={analyse} label="Analyze"
                  disabled={!transcript || (!sample && (!live || !consent))} />
           </Screen>
         )}
@@ -177,7 +242,7 @@ export default function ClaimsPage() {
           </Screen>
         )}
 
-        {step === "results" && report && <Results report={report} onDelete={remove} onRestart={restart} />}
+        {step === "results" && report && <Results report={report} code={code} onDelete={remove} onRestart={restart} />}
 
         {error && <p role="alert" className="mt-5 text-center text-sm text-warn">{error}</p>}
       </div>
@@ -266,12 +331,42 @@ function Nav({ back, next, label, disabled }: { back: () => void; next: () => vo
   );
 }
 
-function Results({ report, onDelete, onRestart }: { report: Report; onDelete: () => void; onRestart: () => void }) {
+function CodeSummary({ code }: { code: CodeResult }) {
+  return (
+    <div className="space-y-4">
+      {code.repos.map(r => (
+        <p key={r.name} className="flex items-center gap-2 text-sm">
+          <CodeIcon size={15} className="text-accent" /> {r.name}
+          <span className="text-xs text-muted">· {r.language ?? "—"} · {r.files_scanned} files</span>
+          {r.fork && <span className="flex items-center gap-1 rounded-full bg-warn/10 px-2 py-0.5 text-xs text-warn"><GitFork size={11} /> fork</span>}
+          {code.demo && <span className="rounded-full bg-raised px-2 py-0.5 text-xs text-muted">Sample</span>}
+        </p>
+      ))}
+      <ul className="divide-y divide-line rounded-md border border-line">
+        {code.claims.map(c => (
+          <li key={c.claim} title={c.line} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+            <span className="min-w-0 flex-1 truncate">{c.claim}</span>
+            {c.file && <span className="shrink-0 font-mono text-xs text-muted">{shortFile(c.file)}:{c.line_number}</span>}
+            <span className={`w-28 shrink-0 text-right text-xs ${CODE_LOOK[c.status].className}`}>{CODE_LOOK[c.status].text}</span>
+          </li>
+        ))}
+      </ul>
+      {code.links.map(l => (
+        <p key={l.url} className="flex items-center gap-2 text-xs text-muted">
+          <ExternalLink size={13} className={l.ok ? "text-good" : ""} /> {l.url} · {l.detail}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function Results({ report, code, onDelete, onRestart }: { report: Report; code: CodeResult | null; onDelete: () => void; onRestart: () => void }) {
   const findings = report.final?.findings ?? [];
   const count = (s: Status) => findings.filter(f => f.status === s).length;
   const claimText = Object.fromEntries(report.criteria.map(c => [c.id, c.description]));
   return (
     <section className="space-y-4">
+      {findings.length > 0 && <Coverage findings={findings} />}
       <div className="flex flex-wrap items-center gap-5">
         {(["demonstrated", "needs_verification", "not_assessed"] as Status[]).map(s => {
           const { text, className, Icon } = LOOK[s];
@@ -285,7 +380,8 @@ function Results({ report, onDelete, onRestart }: { report: Report; onDelete: ()
       </div>
       {report.status !== "complete" && <p className="text-sm text-warn">Partial result. A model step failed.</p>}
       <div className="card divide-y divide-line">
-        {findings.map(f => <Row key={f.criterion_id} finding={f} claim={claimText[f.criterion_id]} report={report} />)}
+        {findings.map(f => <Row key={f.criterion_id} finding={f} claim={claimText[f.criterion_id]} report={report}
+                                code={code?.claims.find(c => c.claim === claimText[f.criterion_id])} />)}
       </div>
       <details className="card group p-4">
         <summary className="flex cursor-pointer list-none items-center gap-2 text-sm text-muted">
@@ -297,7 +393,33 @@ function Results({ report, onDelete, onRestart }: { report: Report; onDelete: ()
   );
 }
 
-function Row({ finding, claim, report }: { finding: Finding; claim: string; report: Report }) {
+// Claim coverage: the share of checked claims the interview backed. Counted by code from the
+// final statuses. It describes the evidence for these claims, not the candidate.
+export function Coverage({ findings }: { findings: Finding[] }) {
+  const total = findings.length;
+  const backed = findings.filter(f => f.status === "demonstrated").length;
+  const order: Status[] = ["demonstrated", "needs_verification", "not_assessed"];
+  const bar: Record<Status, string> = { demonstrated: "bg-good", needs_verification: "bg-warn", not_assessed: "bg-off/50" };
+  return (
+    <div className="card flex flex-wrap items-center gap-6 p-5">
+      <div>
+        <p className="text-4xl font-semibold tabular-nums">{backed}<span className="text-xl text-muted">/{total}</span></p>
+        <p className="text-xs text-muted">claims backed</p>
+      </div>
+      <div className="min-w-48 flex-1">
+        <div className="flex h-2.5 overflow-hidden rounded-full bg-raised">
+          {order.map(s => {
+            const n = findings.filter(f => f.status === s).length;
+            return n ? <span key={s} className={bar[s]} style={{ width: `${(n / total) * 100}%` }} /> : null;
+          })}
+        </div>
+        <p className="mt-2 text-xs text-muted">{Math.round((backed / total) * 100)}% claim coverage</p>
+      </div>
+    </div>
+  );
+}
+
+function Row({ finding, claim, report, code }: { finding: Finding; claim: string; report: Report; code?: CodeMatch }) {
   const [open, setOpen] = useState(false);
   const { text, className, Icon } = LOOK[finding.status];
   const questions = (report.follow_ups ?? []).filter(q => q.criterion_id === finding.criterion_id);
@@ -305,7 +427,14 @@ function Row({ finding, claim, report }: { finding: Finding; claim: string; repo
   return (
     <div>
       <button onClick={() => setOpen(o => !o)} className="grid w-full grid-cols-[minmax(0,5fr)_minmax(0,6fr)_9rem] items-center gap-4 px-5 py-4 text-left hover:bg-raised/40">
-        <span className="text-sm font-medium">{claim}</span>
+        <span>
+          <span className="block text-sm font-medium">{claim}</span>
+          {code && (
+            <span className={`mt-1 flex items-center gap-1.5 text-xs ${CODE_LOOK[code.status].className}`}>
+              <CodeIcon size={12} /> {CODE_LOOK[code.status].text}{code.file ? ` · ${shortFile(code.file)}:${code.line_number}` : ""}
+            </span>
+          )}
+        </span>
         <span className="truncate text-sm text-muted">{proof ? `“${proof}”` : "—"}</span>
         <span className={`flex items-center justify-end gap-1.5 text-sm ${className}`}><Icon size={15} /> {text}</span>
       </button>

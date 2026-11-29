@@ -55,6 +55,8 @@ def payload():
 
 # Claim checker sample: a fictional candidate. Outputs below are scripted and labelled as such.
 CLAIM_RESUME = """Asha Rao - Backend Developer
+GitHub: https://github.com/asha-rao-sample/shop-api
+Live demo: https://shop-api-sample.example.com
 Experience
 - Built a Redis caching layer for product lookups that cut page load time by 75%
 - Handled cache invalidation and concurrent writes for the product service
@@ -123,6 +125,28 @@ class ClaimScriptAdapter:
         if self.role == "judge":
             output["summary"] = "Two claims are backed by the interview, one needs proof, and one was not discussed."
         return json.dumps(output)
+
+
+# Sample repository for the code step: fixed files, so the sample needs no GitHub access.
+SAMPLE_REPO = {"name": "asha-rao-sample/shop-api", "fork": False, "language": "Python", "pushed_at": None}
+SAMPLE_FILES = {
+    "README.md": "# shop-api\nProduct and checkout API built with FastAPI, Redis and PostgreSQL.\n",
+    "requirements.txt": "fastapi\nredis\npsycopg[binary]\npytest\n",
+    "app/cache.py": ("import redis\n\nclient = redis.Redis()\n\n\n"
+                     "def get_product(product_id, load):\n"
+                     "    # Redis caching for product lookups, 60-second TTL\n"
+                     "    key = f\"product:{product_id}\"\n"
+                     "    cached = client.get(key)\n"
+                     "    if cached is None:\n"
+                     "        cached = load(product_id)\n"
+                     "        client.setex(key, 60, cached)\n"
+                     "    return cached\n"),
+    "tests/test_checkout.py": ("import pytest\nfrom unittest import mock\n\n\n"
+                               "@mock.patch(\"app.payments.refund\")  # mocked payment provider\n"
+                               "def test_failed_refund(refund):\n"
+                               "    refund.side_effect = TimeoutError\n"),
+}
+SAMPLE_LINKS = [{"url": "https://shop-api-sample.example.com", "ok": False, "detail": "sample link, not checked"}]
 
 
 def claim_payload():

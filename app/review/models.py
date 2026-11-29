@@ -60,8 +60,8 @@ class Finding(StrictModel):
 
 
 class ReviewerOutput(StrictModel):
-    # Up to five: a claim check can have five criteria. validate_findings still requires exactly one per criterion.
-    findings: list[Finding] = Field(min_length=1, max_length=5)
+    # Up to eight: a claim check can have eight criteria. validate_findings still requires exactly one per criterion.
+    findings: list[Finding] = Field(min_length=1, max_length=8)
 
 
 class AdjudicatedFinding(Finding):
@@ -70,7 +70,7 @@ class AdjudicatedFinding(Finding):
 
 class CouncilOutput(StrictModel):
     summary: str = Field(min_length=20, max_length=1000)
-    findings: list[AdjudicatedFinding] = Field(min_length=1, max_length=5)
+    findings: list[AdjudicatedFinding] = Field(min_length=1, max_length=8)
 
 
 def validate_findings(result, criteria, allowed_sources):

@@ -441,12 +441,12 @@ class ClaimCheckerTests(unittest.TestCase):
         self.assertEqual(report['trace']['judge_adjustments'][0]['criterion_id'], 'claim_2')
         self.assertEqual(report['audit']['model_requests'], 0)
 
-    def test_live_check_needs_consent_and_at_most_five_claims(self):
+    def test_live_check_needs_consent_and_at_most_eight_claims(self):
         body = {'transcript': demo.CLAIM_TRANSCRIPT, 'resume': demo.CLAIM_RESUME, 'claims': ['Built a Redis caching layer']}
         with patch('app.review.routes.configuration') as models:
             self.assertEqual(self.client.post('/api/reviews/claims/check', json=body).status_code, 400)
             models.assert_not_called()
-        too_many = {**body, 'claims': ['Built a thing number %d for the team' % i for i in range(6)], 'consent_to_external_processing': True}
+        too_many = {**body, 'claims': ['Built a thing number %d for the team' % i for i in range(9)], 'consent_to_external_processing': True}
         self.assertEqual(self.client.post('/api/reviews/claims/check', json=too_many).status_code, 422)
 
     def test_stream_sends_each_graph_step_then_the_report(self):
