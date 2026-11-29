@@ -363,6 +363,18 @@ function Nav({ back, next, label, disabled }: { back: () => void; next: () => vo
   );
 }
 
+// Plain reason for a partial run, from the audit's failure kinds (type names and HTTP status only).
+function partialReason(report: Report) {
+  const kinds = (report.audit.failure_kinds ?? {}) as Record<string, string>;
+  const names: Record<string, string> = { reviewer_1: "Reviewer 1", reviewer_2: "Reviewer 2", adjudicator: "The judge" };
+  const [who, kind] = Object.entries(kinds).find(([key]) => key in names) ?? [];
+  if (!who || !kind) return "A model step failed.";
+  if (/ 429/.test(kind)) return `${names[who]}'s free model is busy (rate limit). Try again in a few minutes.`;
+  if (/ 40[13]/.test(kind)) return `${names[who]}'s model key was refused. Check the API key.`;
+  if (/ValueError/.test(kind)) return `${names[who]}'s answer failed the quote check, so it was not used.`;
+  return `${names[who]} did not answer. Try again.`;
+}
+
 function CodeSummary({ code }: { code: CodeResult }) {
   return (
     <div className="space-y-4">
@@ -410,7 +422,7 @@ function Results({ report, code, onDelete, onRestart }: { report: Report; code: 
           <button onClick={onRestart} className="btn-ghost"><RotateCcw size={15} /> New check</button>
         </span>
       </div>
-      {report.status !== "complete" && <p className="text-sm text-warn">Partial result. A model step failed.</p>}
+      {report.status !== "complete" && <p className="text-sm text-warn">Partial result. {partialReason(report)}</p>}
       <div className="card divide-y divide-line">
         {findings.map(f => <Row key={f.criterion_id} finding={f} claim={claimText[f.criterion_id]} report={report}
                                 code={code?.claims.find(c => c.claim === claimText[f.criterion_id])} />)}
