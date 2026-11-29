@@ -17,7 +17,7 @@ from .models import ReviewInput
 from .evidence import prepare
 from .providers import configuration, ModelAdapter, ReviewConfigurationError
 from .council import evaluate
-from . import claims, demo
+from . import claims, code_evidence, demo
 
 
 KIND = "post_interview_review"
@@ -40,8 +40,20 @@ class ClaimRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     transcript: str = Field(min_length=30, max_length=60000)
     resume: str = Field(default="", max_length=4000)
-    claims: list[str] = Field(min_length=1, max_length=5)
+    claims: list[str] = Field(min_length=1, max_length=claims.MAX_CLAIMS)
     consent_to_external_processing: bool = False
+
+
+class ResumeText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resume: str = Field(max_length=4000)
+
+
+class CodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    repos: list[str] = Field(default_factory=list, max_length=2)
+    links: list[str] = Field(default_factory=list, max_length=3)
+    claims: list[str] = Field(min_length=1, max_length=claims.MAX_CLAIMS)
 
 
 class PartialReview(RuntimeError):
@@ -226,6 +238,37 @@ def build_router(repository, require_user):
     @routes.get("/claims/sample")
     def claims_sample_files(owner=Depends(require_user)):
         return {"resume": demo.CLAIM_RESUME, "transcript": demo.CLAIM_TRANSCRIPT}
+
+    @routes.post("/claims/links")
+    def claim_links(body: ResumeText, owner=Depends(require_user)):
+        """GitHub repositories and other links written in the resume. Local only."""
+        repos, links = code_evidence.find_links(body.resume)
+        return {"repos": [f"https://github.com/{r}" for r in repos], "links": links}
+
+    @routes.post("/claims/code")
+    def claim_code(body: CodeRequest, owner=Depends(require_user)):
+        """Search public GitHub repositories for each claim's key terms, and check demo links open. No model call."""
+        try:
+            names = list(dict.fromkeys(code_evidence.repo_name(url) for url in body.repos))
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        repos, files = [], {}
+        for name in names:
+            try:
+                meta, found = code_evidence.fetch_repo(name)
+            except ValueError as error:
+                raise HTTPException(502, str(error))
+            repos.append(meta)
+            files.update({f"{name}/{path}": text for path, text in found.items()})
+        return {"repos": repos, "claims": code_evidence.match_claims(body.claims, files),
+                "links": [code_evidence.check_link(url) for url in body.links], "demo": False}
+
+    @routes.post("/claims/code/sample")
+    def claim_code_sample(owner=Depends(require_user)):
+        files = {f"{demo.SAMPLE_REPO['name']}/{path}": text for path, text in demo.SAMPLE_FILES.items()}
+        return {"repos": [{**demo.SAMPLE_REPO, "files_scanned": len(files)}],
+                "claims": code_evidence.match_claims(claims.extract_claims(demo.CLAIM_RESUME), files),
+                "links": demo.SAMPLE_LINKS, "demo": True}
 
     @routes.get("/{run_id}")
     def reopen(run_id: str, owner=Depends(require_user)):

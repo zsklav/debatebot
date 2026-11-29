@@ -13,7 +13,7 @@ from pydantic import Field
 
 from .models import Criterion, ReviewInput
 
-MAX_CLAIMS = 5
+MAX_CLAIMS = 8
 MAX_FILE_BYTES = 2_000_000
 ACTION = re.compile(
     r"^(built|designed|developed|implemented|led|wrote|created|optimi[sz]ed|reduced|improved|deployed|"
