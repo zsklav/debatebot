@@ -35,6 +35,9 @@
           element('span', finding.status.replaceAll('_', ' '), 'lab-verdict'));
         card.append(head, element('p', finding.explanation));
         if (finding.resolution) card.append(element('small', finding.resolution.replaceAll('_', ' ')));
+        for (const flag of (report.meaning_flags || []).filter(f => f.criterion_id === finding.criterion_id && parent === root)) {
+          card.append(element('p', `Check meaning: the quoted sentence suggests ${flag.reasons.join(', ').replaceAll('_', ' ')}. "${flag.sentence}"`, 'review-banner'));
+        }
         for (const citation of finding.evidence) {
           card.append(element('blockquote', citation.quote));
           const link = element('a', `View source · ${citation.source_id}`, 'review-citation');
