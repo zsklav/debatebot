@@ -1,7 +1,9 @@
 """Source-addressable transcript parsing and isolated, ephemeral Qdrant RAG."""
 
 from functools import lru_cache
+import math
 import os
+import re
 from pathlib import Path
 from threading import RLock
 
@@ -50,6 +52,47 @@ def embedder():
 
 
 QUESTION_CONTEXT_CHARS = 300
+PER_CRITERION = 3   # Answers kept per skill after fusion.
+CANDIDATES = 20     # Answers each ranker contributes before fusion.
+RRF_K = 60          # Standard reciprocal rank fusion constant.
+RETRIEVAL = f"hybrid: dense BGE + BM25, reciprocal rank fusion k={RRF_K}, top {PER_CRITERION} answers per criterion"
+STOPWORDS = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "using", "is", "are", "was",
+             "were", "it", "that", "this", "how", "what", "why", "explain", "interview", "evidence", "i", "we", "you"}
+
+
+def tokens(text):
+    return [w for w in re.findall(r"[a-z0-9][a-z0-9_.-]*", text.lower()) if w not in STOPWORDS]
+
+
+def bm25_rank(query, texts, ids, k1=1.5, b=0.75):
+    """Rank documents by BM25 word match. Only documents sharing a word are returned."""
+    docs = [tokens(t) for t in texts]
+    if not docs:
+        return []
+    average = sum(map(len, docs)) / len(docs) or 1
+    terms = set(tokens(query))
+    df = {t: sum(t in d for d in docs) for t in terms}
+    scores = []
+    for source_id, doc in zip(ids, docs):
+        score = 0.0
+        for term in terms:
+            count = doc.count(term)
+            if count:
+                idf = math.log(1 + (len(docs) - df[term] + 0.5) / (df[term] + 0.5))
+                score += idf * count * (k1 + 1) / (count + k1 * (1 - b + b * len(doc) / average))
+        if score > 0:
+            scores.append((score, source_id))
+    return [source_id for _, source_id in sorted(scores, key=lambda x: -x[0])]
+
+
+def fuse(rankings, k=RRF_K):
+    """Reciprocal rank fusion: an item high in either list rises. Ties keep dense order."""
+    scores = {}
+    for ranking in rankings:
+        for rank, item in enumerate(ranking, 1):
+            scores[item] = scores.get(item, 0.0) + 1 / (k + rank)
+    order = {item: i for i, item in enumerate(rankings[0])} if rankings else {}
+    return sorted(scores, key=lambda item: (-scores[item], order.get(item, len(order))))
 
 
 def _with_question(sources, index):
@@ -86,11 +129,17 @@ def retrieve(payload, sources, encoder=None):
             ], wait=True)
             selected = {}
             by_id = {source.id:source for source in sources}
+            texts = [d.page_content for d in documents]
+            ids = [d.metadata["id"] for d in documents]
             for criterion in payload.criteria:
-                vector = encoder.query(f"{criterion.label}: {criterion.description}")
-                hits = client.query_points("review", query=vector, limit=3, with_payload=True).points
-                for hit in hits:
-                    selected[hit.payload["id"]] = by_id[hit.payload["id"]]
+                query = f"{criterion.label}: {criterion.description}"
+                # Hybrid search: meaning (dense vectors) finds paraphrases; words (BM25)
+                # find exact terms like "Redis" that embeddings can rank too low.
+                dense = client.query_points("review", query=encoder.query(query),
+                                            limit=min(len(documents), CANDIDATES), with_payload=True).points
+                ranked = fuse([[hit.payload["id"] for hit in dense], bm25_rank(query, texts, ids)[:CANDIDATES]])
+                for source_id in ranked[:PER_CRITERION]:
+                    selected[source_id] = by_id[source_id]
             # A terse answer needs its question for interpretation. Questions
             # provide context but cannot themselves prove candidate competency.
             candidates = list(selected.values())

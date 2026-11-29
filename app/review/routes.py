@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 from threading import Lock
+from typing import Literal
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.cache import AnalysisCache
 from .models import ReviewInput
@@ -14,6 +16,16 @@ from .evidence import prepare
 from .providers import configuration, ModelAdapter, ReviewConfigurationError
 from .council import evaluate
 from . import demo
+
+
+KIND = "post_interview_review"
+
+
+class Correction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    criterion_id: str = Field(min_length=1, max_length=32)
+    status: Literal["demonstrated", "needs_verification", "not_assessed"]
+    reason: str = Field(min_length=10, max_length=500)
 
 
 class PartialReview(RuntimeError):
@@ -134,8 +146,34 @@ def build_router(repository, require_user):
     @routes.get("/{run_id}")
     def reopen(run_id: str, owner=Depends(require_user)):
         record = repository.get_run(run_id, owner_id=owner)
-        if not record or record["kind"] != "post_interview_review":
+        if not record or record["kind"] != KIND:
             raise HTTPException(404, "Review not found")
         return record["result"]
+
+    @routes.post("/{run_id}/corrections")
+    def correct(run_id: str, payload: Correction, owner=Depends(require_user)):
+        """A person records their own decision. The AI findings stay unchanged beside it."""
+        record = repository.get_run(run_id, owner_id=owner)
+        if not record or record["kind"] != KIND:
+            raise HTTPException(404, "Review not found")
+        report = record["result"]
+        if payload.criterion_id not in {c["id"] for c in report["criteria"]}:
+            raise HTTPException(422, "Unknown criterion for this review")
+        final = {f["criterion_id"]: f["status"] for f in (report.get("final") or {}).get("findings", [])}
+        correction = {"criterion_id": payload.criterion_id, "ai_status": final.get(payload.criterion_id),
+                      "human_status": payload.status, "reason": payload.reason, "by": owner,
+                      "at": datetime.now(timezone.utc).isoformat()}
+        updated = repository.add_correction(run_id, KIND, correction, owner_id=owner)
+        if updated is None:
+            raise HTTPException(404, "Review not found")
+        cache.replace(lambda result: result.get("run_id") == run_id, updated)  # Reruns show the correction.
+        return updated
+
+    @routes.delete("/{run_id}")
+    def delete(run_id: str, owner=Depends(require_user)):
+        if not repository.delete_run(run_id, KIND, owner_id=owner):
+            raise HTTPException(404, "Review not found")
+        cache.discard(lambda result: result.get("run_id") == run_id)  # No copy survives in memory.
+        return {"deleted": run_id}
 
     return routes

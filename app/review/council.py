@@ -8,7 +8,7 @@ import time
 from typing import TypedDict
 
 from langgraph.graph import StateGraph, START, END
-from .evidence import prepare, retrieve
+from .evidence import RETRIEVAL, prepare, retrieve
 from .meaning import meaning_flags
 from .models import (
     CouncilOutput,
@@ -137,7 +137,7 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False):
             "criteria":criteria, "sources":[s.model_dump() for s in state["sources"]],
             "selected_source_ids":[s.id for s in state["selected"]],
             "reviews":state["reviews"], "final":state["final"], "errors":state["errors"],
-            "audit":{"node_history":state["history"], "reviewer_order":[f"Reviewer {i+1}" for i in order],
+            "audit":{"node_history":state["history"], "retrieval":RETRIEVAL, "reviewer_order":[f"Reviewer {i+1}" for i in order],
                      "order_seed":seed, "models":[a.route.public() for a in adapters],
                      "model_requests":sum(a.requests for a in adapters),
                      "reported_tokens":[a.tokens for a in adapters],

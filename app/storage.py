@@ -78,6 +78,23 @@ class MemoryRepository(MemoryIntegrationRepository):
             row = self.runs.get(run_id)
             return deepcopy(row) if row and row["owner_id"] == owner_id else None
 
+    def delete_run(self, run_id, kind, owner_id=None):
+        with self.lock:
+            row = self.runs.get(run_id)
+            if not row or row["owner_id"] != owner_id or row["kind"] != kind:
+                return False
+            del self.runs[run_id]
+            return True
+
+    def add_correction(self, run_id, kind, correction, owner_id=None):
+        """Append one human correction. Returns the updated result, or None if not found."""
+        with self.lock:
+            row = self.runs.get(run_id)
+            if not row or row["owner_id"] != owner_id or row["kind"] != kind:
+                return None
+            row["result"].setdefault("corrections", []).append(deepcopy(correction))
+            return deepcopy(row["result"])
+
     def create_user(self, user_id, username, password_hash):
         with self.lock:
             if username in self.users:
@@ -201,6 +218,20 @@ class PostgresRepository(PostgresIntegrationRepository):
         if row:
             row["created_at"] = row["created_at"].isoformat()
         return row
+
+    def delete_run(self, run_id, kind, owner_id=None):
+        return bool(self._execute(lambda conn: conn.execute(
+            "DELETE FROM analysis_runs WHERE id=%s AND kind=%s AND owner_id IS NOT DISTINCT FROM %s",
+            (run_id, kind, owner_id)).rowcount))
+
+    def add_correction(self, run_id, kind, correction, owner_id=None):
+        # One atomic statement appends to the JSON list, so two corrections at once are both kept.
+        row = self._execute(lambda conn: conn.execute(
+            "UPDATE analysis_runs SET result = jsonb_set(result, '{corrections}', "
+            "COALESCE(result->'corrections', '[]'::jsonb) || jsonb_build_array(%s::jsonb)) "
+            "WHERE id=%s AND kind=%s AND owner_id IS NOT DISTINCT FROM %s RETURNING result",
+            (jsonb(correction), run_id, kind, owner_id)).fetchone())
+        return row["result"] if row else None
 
     def create_user(self, user_id, username, password_hash):
         return self._execute(lambda conn: conn.execute(

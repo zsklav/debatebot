@@ -18,8 +18,31 @@
     }
     return details;
   }
-  function renderReport(report, root) {
+  const STATUSES = ['demonstrated', 'needs_verification', 'not_assessed'];
+  // A person's decision sits beside the AI finding; the AI text is never overwritten.
+  function decisionView(report, criterionId, actions) {
+    const box = element('div', null, 'human-decision');
+    const mine = (report.corrections || []).filter(c => c.criterion_id === criterionId);
+    for (const c of mine) {
+      box.append(element('p', `Your decision: ${c.human_status.replaceAll('_', ' ')} (AI said ${(c.ai_status || 'nothing').replaceAll('_', ' ')}). Reason: ${c.reason}`, 'review-banner'));
+    }
+    if (!actions || !report.run_id) return box;
+    const select = element('select'); select.setAttribute('aria-label', 'Your decision');
+    for (const s of STATUSES) { const option = element('option', s.replaceAll('_', ' ')); option.value = s; select.append(option); }
+    const reason = element('input'); reason.placeholder = 'Why? (at least 10 characters)'; reason.maxLength = 500;
+    reason.setAttribute('aria-label', 'Reason for your decision');
+    const save = element('button', 'Save my decision', 'button-secondary'); save.type = 'button';
+    save.addEventListener('click', () => actions.onCorrect(criterionId, select.value, reason.value));
+    box.append(select, reason, save);
+    return box;
+  }
+  function renderReport(report, root, actions) {
     root.replaceChildren();
+    if (actions && report.run_id) {
+      const remove = element('button', 'Delete this report', 'button-secondary'); remove.type = 'button';
+      remove.addEventListener('click', () => actions.onDelete());
+      root.append(remove);
+    }
     if (typeof report.notebook_id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(report.notebook_id)) {
       const link = element('a', 'Open the source interview notebook', 'helper');
       link.href = '/notebook?id=' + encodeURIComponent(report.notebook_id); root.append(link);
@@ -38,6 +61,7 @@
         for (const flag of (report.meaning_flags || []).filter(f => f.criterion_id === finding.criterion_id && parent === root)) {
           card.append(element('p', `Check meaning: the quoted sentence suggests ${flag.reasons.join(', ').replaceAll('_', ' ')}. "${flag.sentence}"`, 'review-banner'));
         }
+        if (parent === root) card.append(decisionView(report, finding.criterion_id, actions));
         for (const citation of finding.evidence) {
           card.append(element('blockquote', citation.quote));
           const link = element('a', `View source · ${citation.source_id}`, 'review-citation');
@@ -114,8 +138,8 @@
       ready();
     }
     function invalidate() { prepared = ''; byId('review-consent').checked = false; preview.hidden = true; result.hidden = true; ready(); }
-    async function request(path, body) {
-      const response = await fetch(path, body === undefined ? {cache:'no-store'} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    async function request(path, body, method) {
+      const response = await fetch(path, method === 'DELETE' ? {method:'DELETE'} : body === undefined ? {cache:'no-store'} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         const first = Array.isArray(data.detail) ? data.detail[0] : null;
@@ -124,8 +148,23 @@
       }
       return response.json();
     }
+    const actions = {
+      onCorrect: (criterionId, value, reason) => task(async current => {
+        const updated = await request(`/api/reviews/${encodeURIComponent(byId('review-run-id').value)}/corrections`,
+          {criterion_id: criterionId, status: value, reason});
+        if (current === epoch) { show(updated); status.textContent = 'Your decision is saved next to the AI finding.'; }
+      }),
+      onDelete: () => {
+        if (!window.confirm('Delete this report? This cannot be undone.')) return;
+        task(async current => {
+          const id = byId('review-run-id').value;
+          await request(`/api/reviews/${encodeURIComponent(id)}`, undefined, 'DELETE');
+          if (current === epoch) { result.replaceChildren(); result.hidden = true; byId('review-run-id').value = ''; status.textContent = 'Report deleted.'; }
+        });
+      },
+    };
     function show(report) {
-      renderReport(report, result); result.hidden = false;
+      renderReport(report, result, actions); result.hidden = false;
       byId('review-run-id').value = report.run_id || '';
       status.textContent = report.demo ? '' : report.status === 'complete' ? 'Review ready.' : 'Partial review saved.';
       status.dataset.state = 'done';
