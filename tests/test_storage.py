@@ -11,6 +11,22 @@ from app.storage import MemoryRepository, PostgresRepository, SessionConflict
 
 
 class StorageContract:
+    def test_report_feedback_survives_reopen_and_replaces_previous_response(self):
+        kind = 'post_interview_review'
+        feedback = {'usefulness': 4, 'evidence_clarity': 5, 'would_use_again': True,
+                    'respondent_role': 'developer', 'comment': 'Useful sources.', 'updated_at': '2026-01-01T00:00:00Z'}
+        self.repository.save_run(self.run_id, kind, 'private', {'demo': False, 'corrections': []}, owner_id='alice')
+        self.assertIsNone(self.repository.save_review_feedback(self.run_id, kind, feedback, owner_id='bob'))
+        self.repository.save_review_feedback(self.run_id, kind, feedback, owner_id='alice')
+        reopened = self.reopened()
+        self.assertEqual(reopened.get_run(self.run_id, 'alice')['result']['feedback'], feedback)
+        reopened.save_review_feedback(self.run_id, kind, {**feedback, 'usefulness': 2}, owner_id='alice')
+        responses = [r for r in reopened.list_review_feedback(kind, 'alice') if r['run_id'] == self.run_id]
+        self.assertEqual(len(responses), 1)
+        self.assertEqual(responses[0]['feedback']['usefulness'], 2)
+        self.assertEqual(reopened.list_review_feedback(kind, 'bob'), [])
+        self.assertEqual(reopened.get_run(self.run_id, 'alice')['result']['corrections'], [])
+
     def test_google_grant_reopen_and_generation_guard(self):
         self.google_user_id = "google-test-" + str(uuid4())
         self.repository.create_user(self.google_user_id, self.google_user_id, "test-hash")

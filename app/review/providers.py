@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 import os
+import math
+import time
 import httpx
 from langchain_core.runnables import RunnableLambda
 
@@ -69,6 +71,9 @@ class ModelAdapter:
         self.route, self.transport = route, transport
         self.requests = 0
         self.tokens = None
+        self.usage = {"prompt_tokens": None, "completion_tokens": None, "total_tokens": None, "cost_usd": None}
+        self.elapsed_seconds = None
+        self.api_succeeded = False
         self.runnable = RunnableLambda(self._request)
 
     def _request(self, messages):
@@ -95,14 +100,26 @@ class ModelAdapter:
                 if len(response.content) > 131072:
                     raise ReviewProviderError("Provider response exceeds budget")
                 data = response.json()
+            # Record charged usage even if the model's output is truncated or fails validation.
+            usage = data.get("usage") or {}
+            if isinstance(usage, dict):
+                for name in ("prompt_tokens", "completion_tokens", "total_tokens", "cost_usd"):
+                    value = usage.get("cost" if name == "cost_usd" else name)
+                    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                            and math.isfinite(value) and value >= 0):
+                        self.usage[name] = value
+            self.tokens = self.usage["total_tokens"]
             choice = data["choices"][0]
             if choice.get("finish_reason") != "stop" or not isinstance(choice["message"]["content"], str):
                 raise ReviewProviderError("Provider returned incomplete output")
-            usage = data.get("usage") or {}
-            self.tokens = max(0, int(usage["total_tokens"])) if usage.get("total_tokens") is not None else None
+            self.api_succeeded = True
             return choice["message"]["content"]
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
             raise ReviewProviderError("Model request failed; no retry or provider fallback was made") from error
 
     def invoke(self, messages):
-        return self.runnable.invoke(messages)
+        started = time.monotonic()
+        try:
+            return self.runnable.invoke(messages)
+        finally:
+            self.elapsed_seconds = round(time.monotonic() - started, 6)

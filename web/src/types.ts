@@ -37,6 +37,7 @@ export interface Trace {
 }
 
 export interface Report {
+  feedback?: ReviewFeedback;
   follow_ups?: FollowUp[] | null;
   trace?: Trace;
   status: "complete" | "partial"; demo: boolean; criteria: Criterion[]; sources: Source[];
@@ -45,6 +46,11 @@ export interface Report {
   errors: string[]; meaning_flags?: MeaningFlag[]; corrections?: Correction[];
   run_id?: string; storage?: string; notebook_id?: string; scope: string;
   audit: { model_requests: number; elapsed_seconds: number; [key: string]: unknown };
+}
+
+export interface ReviewFeedback {
+  usefulness: number; evidence_clarity: number; would_use_again: boolean;
+  respondent_role: "recruiter" | "developer" | "other"; comment: string; updated_at: string;
 }
 
 export interface Identity { authenticated: boolean; required: boolean; user?: { username: string; id: string } }
