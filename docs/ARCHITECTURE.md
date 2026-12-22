@@ -79,6 +79,18 @@ only over https and only when the host resolves to a public address.
 
 ## Interface
 
+Interview support is `Backed / (Backed + Needs proof)`. `Not discussed` claims are
+excluded from that denominator. Assessment coverage is shown separately as
+`(Backed + Needs proof) / all selected claims`. When none are assessed, the UI says
+`Not assessed` instead of showing a zero score or `0/0`. A partial report with no final
+findings has zero assessment coverage and no interview score. Code evidence keeps
+its separate `found / selected claims` count.
+
+Saved-check summaries derive these counts from their original final report, so
+older records and recent-check history use the same calculation without a database
+migration or another model run. The saved API's `interview.total` is the assessed
+denominator; `assessment.total` is the number of selected claims.
+
 React + TypeScript in `web/`, built by Vite into `web/dist`, styled with Tailwind, icons from
 Lucide. FastAPI serves the built files; Node is used only at build time. The claim check is a
 six-step flow: Resume, Claims, Code, Interview, Analysis, Results.
