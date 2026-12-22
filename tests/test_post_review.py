@@ -498,14 +498,19 @@ class SavedChecksTests(unittest.TestCase):
             report = self.client.post('/api/reviews/claims/demo', json={}).json()
         code = self.client.post('/api/reviews/claims/code/sample', json={}).json()
         saved = self.client.post('/api/reviews/claims/save', json={'run_id': report['run_id'], 'candidate_name': 'Asha Rao', 'code': code}).json()
-        self.assertEqual(saved['interview'], {'backed': 2, 'total': 4})
+        self.assertEqual(saved['interview'], {'backed': 2, 'total': 3})
+        self.assertEqual(saved['assessment'], {'assessed': 3, 'total': 4})
         self.assertEqual(saved['code'], {'found': 2, 'total': 4})  # Only "in code" counts as found.
         self.assertIn('Built a Redis caching layer', saved['claims'][0])
         listed = self.client.get('/api/reviews/claims/history').json()
         self.assertEqual([c['candidate'] for c in listed['checks']], ['Asha Rao'])
+        self.assertEqual(listed['checks'][0]['interview'], {'backed': 2, 'total': 3})
+        self.assertEqual(listed['checks'][0]['assessment'], {'assessed': 3, 'total': 4})
         self.assertEqual(listed['retention_days'], 30)
         opened = self.client.get(f"/api/reviews/claims/history/{saved['id']}").json()
         self.assertEqual(opened['report']['run_id'], report['run_id'])
+        self.assertEqual(opened['check']['interview'], {'backed': 2, 'total': 3})
+        self.assertEqual(opened['check']['assessment'], {'assessed': 3, 'total': 4})
         self.assertEqual(len(opened['check']['code_result']['claims']), 4)
         self.assertEqual(self.client.get(f"/api/reviews/claims/history/{saved['id']}", headers={'x-test-owner': 'bob'}).status_code, 404)
         self.assertEqual(self.client.delete(f"/api/reviews/claims/history/{saved['id']}").status_code, 200)
@@ -514,3 +519,17 @@ class SavedChecksTests(unittest.TestCase):
     def test_cannot_save_someone_elses_report(self):
         self.repository.save_run('r1', 'post_interview_review', 't', {'criteria': [], 'sources': []}, owner_id='bob')
         self.assertEqual(self.client.post('/api/reviews/claims/save', json={'run_id': 'r1', 'candidate_name': 'X'}).status_code, 404)
+
+    def test_unassessed_and_partial_reports_have_no_scored_claims(self):
+        for run_id, final in [('all-unassessed', {'findings': [
+            {'criterion_id': 'c1', 'status': 'not_assessed'}, {'criterion_id': 'c2', 'status': 'not_assessed'}]}),
+                              ('partial', None)]:
+            with self.subTest(run_id=run_id):
+                report = {'criteria': [{'description': 'Built a thing'}, {'description': 'Tested a thing'}],
+                          'sources': [], 'final': final, 'demo': True}
+                self.repository.save_run(run_id, 'post_interview_review', 'transcript', report, owner_id='alice')
+                response = self.client.post('/api/reviews/claims/save', json={'run_id': run_id, 'candidate_name': run_id})
+                self.assertEqual(response.status_code, 200)
+                saved = response.json()
+                self.assertEqual(saved['interview'], {'backed': 0, 'total': 0})
+                self.assertEqual(saved['assessment'], {'assessed': 0, 'total': 2})

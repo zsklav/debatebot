@@ -102,7 +102,8 @@ class StorageContract:
             return {"id": str(uuid4()), "run_id": run, "resume_text": "Built X", "transcript": "Candidate: hi",
                     "claims": ["Built X"], "code": None, "interview_backed": 1, "interview_total": 1,
                     "code_found": None, "code_total": None, "demo": False, "expires_at": now + timedelta(days=days)}
-        self.repository.save_run(self.run_id, "post_interview_review", "t", {"status": "complete"}, owner_id="alice")
+        self.repository.save_run(self.run_id, "post_interview_review", "t", {
+            "status": "complete", "final": {"findings": [{"criterion_id": "claim_1", "status": "demonstrated"}]}}, owner_id="alice")
         kept = self.repository.save_claim_check(check(self.run_id, 30), name, "alice")
         old_run = "storage-test-" + str(uuid4())
         self.repository.save_run(old_run, "post_interview_review", "t", {}, owner_id="alice")
@@ -116,6 +117,32 @@ class StorageContract:
         self.assertIsNone(self.repository.delete_claim_check(kept["id"], "bob"))
         self.assertEqual(self.repository.delete_claim_check(kept["id"], "alice"), self.run_id)
         self.assertEqual([c for c in self.repository.list_claim_checks("alice", now) if c["candidate"] == name], [])
+
+    def test_legacy_check_scores_are_recomputed_from_report_without_a_migration(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        name = 'Legacy candidate ' + str(uuid4())
+        report = {'status': 'complete', 'final': {'findings': [
+            {'criterion_id': f'claim_{i}', 'status': status} for i, status in enumerate(
+                ['demonstrated', 'demonstrated', 'needs_verification', 'not_assessed'], 1)]}}
+        self.repository.save_run(self.run_id, 'post_interview_review', 'transcript', report, owner_id='alice')
+        check = {'id': str(uuid4()), 'run_id': self.run_id, 'resume_text': 'resume', 'transcript': 'transcript',
+                 'claims': ['Built A', 'Built B', 'Built C', 'Built D'], 'code': None,
+                 'interview_backed': 2, 'interview_total': 4, 'code_found': None, 'code_total': None,
+                 'demo': True, 'expires_at': now + timedelta(days=30)}
+        try:
+            saved = self.repository.save_claim_check(check, name, 'alice')
+            self.assertEqual(saved['interview'], {'backed': 2, 'total': 3})
+            reopened = self.reopened()
+            item = next(c for c in reopened.list_claim_checks('alice', now) if c['id'] == saved['id'])
+            self.assertEqual(item['interview'], {'backed': 2, 'total': 3})
+            self.assertEqual(item['assessment'], {'assessed': 3, 'total': 4})
+            record = reopened.get_claim_check(saved['id'], 'alice', now)
+            self.assertEqual(record['interview'], item['interview'])
+            self.assertEqual(record['assessment'], item['assessment'])
+            self.assertIsNone(reopened.get_claim_check(saved['id'], 'bob', now))
+        finally:
+            self.repository.delete_claim_check(check['id'], 'alice')
 
     def test_corrections_append_and_delete_are_owner_and_kind_scoped(self):
         kind = "post_interview_review"

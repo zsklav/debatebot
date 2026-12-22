@@ -16,15 +16,21 @@ def _iso(value):
     return value.isoformat() if isinstance(value, datetime) else value
 
 
-def claim_check_summary(row, candidate_name):
+def claim_check_summary(row, candidate_name, findings=None):
+    # Derive counts from the saved report, including for checks saved before this
+    # scoring change. The legacy interview_total column counted all selected claims.
+    findings = findings if findings is not None else row.get("findings") or []
+    backed = sum(f["status"] == "demonstrated" for f in findings)
+    assessed = sum(f["status"] in {"demonstrated", "needs_verification"} for f in findings)
     return {"id": str(row["id"]), "candidate": candidate_name, "created_at": _iso(row["created_at"]),
             "expires_at": _iso(row["expires_at"]), "run_id": row["run_id"], "demo": row["demo"],
-            "interview": {"backed": row["interview_backed"], "total": row["interview_total"]},
+            "interview": {"backed": backed, "total": assessed},
+            "assessment": {"assessed": assessed, "total": len(row["claims"])},
             "code": None if row["code_total"] is None else {"found": row["code_found"], "total": row["code_total"]}}
 
 
-def claim_check_record(row, candidate_name):
-    return {**claim_check_summary(row, candidate_name), "claims": deepcopy(row["claims"]), "code_result": deepcopy(row["code"])}
+def claim_check_record(row, candidate_name, findings=None):
+    return {**claim_check_summary(row, candidate_name, findings), "claims": deepcopy(row["claims"]), "code_result": deepcopy(row["code"])}
 
 
 def notebook_record(row, mode):
@@ -105,13 +111,19 @@ class MemoryRepository(MemoryIntegrationRepository):
             row = {**deepcopy(check), "candidate_id": candidate["id"], "owner_id": owner_id,
                    "created_at": datetime.now(timezone.utc).isoformat()}
             self.claim_checks[row["id"]] = row
-            return claim_check_record(row, candidate["name"])
+            return claim_check_record(row, candidate["name"], self._claim_findings(row))
+
+    def _claim_findings(self, row):
+        record = self.runs.get(row["run_id"])
+        if not record or record["owner_id"] != row["owner_id"] or record["kind"] != "post_interview_review":
+            return []
+        return (record["result"].get("final") or {}).get("findings", [])
 
     def list_claim_checks(self, owner_id, now):
         with self.lock:
             self._purge_claim_checks(now)
             rows = sorted((r for r in self.claim_checks.values() if r["owner_id"] == owner_id), key=lambda r: r["created_at"], reverse=True)
-            return [claim_check_summary(r, self.candidates[r["candidate_id"]]["name"]) for r in rows[:50]]
+            return [claim_check_summary(r, self.candidates[r["candidate_id"]]["name"], self._claim_findings(r)) for r in rows[:50]]
 
     def get_claim_check(self, check_id, owner_id, now):
         with self.lock:
@@ -119,7 +131,7 @@ class MemoryRepository(MemoryIntegrationRepository):
             row = self.claim_checks.get(check_id)
             if not row or row["owner_id"] != owner_id:
                 return None
-            return claim_check_record(row, self.candidates[row["candidate_id"]]["name"])
+            return claim_check_record(row, self.candidates[row["candidate_id"]]["name"], self._claim_findings(row))
 
     def delete_claim_check(self, check_id, owner_id):
         """Delete one check (and its candidate, if no checks remain). Returns its run_id, or None."""
@@ -269,7 +281,10 @@ class PostgresRepository(PostgresIntegrationRepository):
                  jsonb(check["claims"]), jsonb(check["code"]) if check["code"] is not None else None,
                  check["interview_backed"], check["interview_total"], check["code_found"], check["code_total"],
                  check["demo"], check["expires_at"])).fetchone()
-        return claim_check_record(self._execute(work), candidate_name)
+        row = self._execute(work)
+        record = self.get_run(check["run_id"], owner_id=owner_id)
+        findings = ((record or {}).get("result", {}).get("final") or {}).get("findings", [])
+        return claim_check_record(row, candidate_name, findings)
 
     def save_review_feedback(self, run_id, kind, feedback, owner_id=None):
         row = self._execute(lambda conn: conn.execute(
@@ -298,7 +313,10 @@ class PostgresRepository(PostgresIntegrationRepository):
         def work(conn):
             self._purge_claim_checks(conn, now)
             return conn.execute(
-                "SELECT k.*, c.name FROM claim_checks k JOIN candidates c ON c.id=k.candidate_id "
+                "SELECT k.*, c.name, r.result->'final'->'findings' AS findings "
+                "FROM claim_checks k JOIN candidates c ON c.id=k.candidate_id "
+                "LEFT JOIN analysis_runs r ON r.id=k.run_id AND r.owner_id IS NOT DISTINCT FROM k.owner_id "
+                "AND r.kind='post_interview_review' "
                 "WHERE k.owner_id=%s ORDER BY k.created_at DESC LIMIT 50", (owner_id,)).fetchall()
         return [claim_check_summary(row, row["name"]) for row in self._execute(work)]
 
@@ -306,7 +324,10 @@ class PostgresRepository(PostgresIntegrationRepository):
         def work(conn):
             self._purge_claim_checks(conn, now)
             return conn.execute(
-                "SELECT k.*, c.name FROM claim_checks k JOIN candidates c ON c.id=k.candidate_id "
+                "SELECT k.*, c.name, r.result->'final'->'findings' AS findings "
+                "FROM claim_checks k JOIN candidates c ON c.id=k.candidate_id "
+                "LEFT JOIN analysis_runs r ON r.id=k.run_id AND r.owner_id IS NOT DISTINCT FROM k.owner_id "
+                "AND r.kind='post_interview_review' "
                 "WHERE k.id=%s AND k.owner_id=%s", (check_id, owner_id)).fetchone()
         row = self._execute(work)
         return claim_check_record(row, row["name"]) if row else None

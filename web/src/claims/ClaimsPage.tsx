@@ -31,6 +31,7 @@ type Step = "resume" | "parsing" | "claims" | "code" | "scanning" | "interview" 
 type SavedCheck = {
   id: string; candidate: string; created_at: string; demo: boolean;
   interview: { backed: number; total: number }; code: { found: number; total: number } | null;
+  assessment: { assessed: number; total: number };
 };
 type CodeMatch = { claim: string; status: "in_code" | "partial" | "readme_only" | "not_found"; file?: string; line_number?: number; line?: string };
 type CodeResult = {
@@ -205,7 +206,12 @@ export default function ClaimsPage() {
                       <button onClick={() => openCheck(h.id)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm hover:bg-raised/40">
                         <span className="min-w-0 flex-1 truncate font-medium">{h.candidate}</span>
                         <span className="text-xs text-muted">{new Date(h.created_at).toLocaleDateString()}</span>
-                        <span className="w-24 text-right text-xs text-good">{h.interview.backed}/{h.interview.total} interview</span>
+                        <span className="w-28 text-right text-xs">
+                          <span className={`block ${h.interview.total ? "text-good" : "text-muted"}`}>
+                            {h.interview.total ? `${h.interview.backed}/${h.interview.total} interview` : "Not assessed"}
+                          </span>
+                          <span className="block text-muted">{h.assessment.assessed}/{h.assessment.total} assessed</span>
+                        </span>
                         <span className="w-20 text-right text-xs text-muted">{h.code ? `${h.code.found}/${h.code.total} code` : "—"}</span>
                       </button>
                     </li>
@@ -469,9 +475,9 @@ function Results({ report, code, onDelete, onRestart, saved }: {
     <section className="space-y-4">
       {saved && <p className="text-xs text-muted">{saved}</p>}
       <RunMetrics report={report} />
-      {findings.length > 0 && (
+      {report.criteria.length > 0 && (
         <div className={`grid gap-4 ${code ? "md:grid-cols-[2fr_1fr]" : ""}`}>
-          <Coverage findings={findings} />
+          <Coverage findings={findings} totalClaims={report.criteria.length} />
           {code && <CodeCoverage code={code} claims={report.criteria.map(c => c.description)} />}
         </div>
       )}
@@ -502,27 +508,31 @@ function Results({ report, code, onDelete, onRestart, saved }: {
   );
 }
 
-// Claim coverage: the share of checked claims the interview backed. Counted by code from the
-// final statuses. It describes the evidence for these claims, not the candidate.
-export function Coverage({ findings }: { findings: Finding[] }) {
-  const total = findings.length;
+// Support is backed / assessed. Coverage is assessed / selected. Unassessed
+// claims remain visible without counting against the interview support rate.
+export function Coverage({ findings, totalClaims }: { findings: Finding[]; totalClaims?: number }) {
+  const total = totalClaims ?? findings.length;
   const backed = findings.filter(f => f.status === "demonstrated").length;
-  const order: Status[] = ["demonstrated", "needs_verification", "not_assessed"];
-  const bar: Record<Status, string> = { demonstrated: "bg-good", needs_verification: "bg-warn", not_assessed: "bg-off/50" };
+  const assessed = findings.filter(f => f.status === "demonstrated" || f.status === "needs_verification").length;
+  const coverage = total ? Math.round((assessed / total) * 100) : 0;
   return (
     <div className="card flex flex-wrap items-center gap-6 p-5">
-      <div>
-        <p className="text-4xl font-semibold tabular-nums">{backed}<span className="text-xl text-muted">/{total}</span></p>
-        <p className="text-xs text-muted">backed in interview</p>
+      <div role="group" aria-label="Interview score">
+        {assessed
+          ? <p className="text-4xl font-semibold tabular-nums">{backed}<span className="text-xl text-muted">/{assessed}</span></p>
+          : <p className="text-2xl font-semibold text-muted">Not assessed</p>}
+        <p className="mt-1 text-xs text-muted">assessed claims backed</p>
+        {assessed > 0 && <p className="mt-1 text-xs text-good">{Math.round((backed / assessed) * 100)}% backed among assessed claims</p>}
       </div>
       <div className="min-w-48 flex-1">
-        <div className="flex h-2.5 overflow-hidden rounded-full bg-raised">
-          {order.map(s => {
-            const n = findings.filter(f => f.status === s).length;
-            return n ? <span key={s} className={bar[s]} style={{ width: `${(n / total) * 100}%` }} /> : null;
-          })}
+        <p className="mb-2 text-xs font-medium">Assessment coverage</p>
+        <div role="progressbar" aria-label="Assessment coverage" aria-valuemin={0} aria-valuemax={100}
+             aria-valuenow={coverage} aria-valuetext={total ? `${assessed} of ${total} claims assessed` : "No claims selected"}
+             className="flex h-2.5 overflow-hidden rounded-full bg-raised">
+          <span className="bg-accent" style={{ width: `${coverage}%` }} />
         </div>
-        <p className="mt-2 text-xs text-muted">{Math.round((backed / total) * 100)}% claim coverage</p>
+        <p className="mt-2 text-xs text-muted">{total ? `${assessed}/${total} claims assessed · ${coverage}%` : "No claims selected"}</p>
+        {total > assessed && <p className="mt-1 text-xs text-muted">{total - assessed} claim{total - assessed === 1 ? "" : "s"} not assessed</p>}
       </div>
     </div>
   );
