@@ -429,6 +429,16 @@ class ClaimCheckerTests(unittest.TestCase):
             response = self.client.post('/api/reviews/claims/extract', json={'filename': filename, 'content_base64': content})
             self.assertEqual(response.status_code, 422, filename)
 
+    def test_extract_and_links_routes_keep_repositories_after_social_links(self):
+        from tests.test_resume_parsing import pdf_with_links
+        response = self.client.post('/api/reviews/claims/extract', json={
+            'filename': 'synthetic.pdf', 'content_base64': pdf_with_links()})
+        self.assertEqual(response.status_code, 200)
+        response = self.client.post('/api/reviews/claims/links', json={'resume': response.json()['resume']})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['repos'], [
+            'https://github.com/example-person/project-alpha', 'https://github.com/example-person/project-beta'])
+
     def test_sample_check_backs_two_claims_and_writes_follow_ups_for_the_unclear_one(self):
         real = evaluate
         with patch('app.review.routes.evaluate', side_effect=lambda *a, **k: real(*a, encoder=Encoder(), **k)):

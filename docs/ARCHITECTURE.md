@@ -26,6 +26,12 @@ flowchart LR
 | Interview analysis | `app/review/council.py` | up to 4 |
 | Sample run | `app/review/demo.py` (scripted outputs) | 0 |
 
+PDF extraction inspects every link annotation in the first five pages before selecting
+up to three repository URLs and three other URLs. Repository links are reserved inside
+the 4,000-character resume budget, so earlier social/profile links cannot hide later
+project links. Wrapped bullet continuations are joined without changing their wording;
+the same action-verb and 300-character claim limits still apply.
+
 ## The LangGraph run (`app/review/council.py`)
 
 ```mermaid
