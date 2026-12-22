@@ -10,7 +10,7 @@ short_description: Evidence-backed post-interview review
 # DebateBot · Review Council
 
 **Resume claim check** (home page, `/check`): upload a resume and an interview
-transcript. Each resume claim (an exact resume line, picked by code) is searched for in
+transcript. Each resume claim (a resume line or wrapped bullet, picked by code) is searched for in
 the interview and marked **Backed**, **Needs proof** or **Not discussed**, with the
 candidate's own words as proof and follow-up questions for claims that need proof.
 It runs on the same LangGraph review pipeline described below.
