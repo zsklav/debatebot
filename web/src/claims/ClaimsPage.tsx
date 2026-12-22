@@ -6,6 +6,8 @@ import {
 import { api, stream } from "../api";
 import type { Finding, Report, ReviewSettings, Status } from "../types";
 import Pipeline from "../review/HowItWorked";
+import Feedback from "../review/Feedback";
+import RunMetrics from "../review/RunMetrics";
 
 const LOOK: Record<Status, { text: string; className: string; Icon: typeof CircleCheck }> = {
   demonstrated: { text: "Backed", className: "text-good", Icon: CircleCheck },
@@ -466,6 +468,7 @@ function Results({ report, code, onDelete, onRestart, saved }: {
   return (
     <section className="space-y-4">
       {saved && <p className="text-xs text-muted">{saved}</p>}
+      <RunMetrics report={report} />
       {findings.length > 0 && (
         <div className={`grid gap-4 ${code ? "md:grid-cols-[2fr_1fr]" : ""}`}>
           <Coverage findings={findings} />
@@ -494,6 +497,7 @@ function Results({ report, code, onDelete, onRestart, saved }: {
         </summary>
         <div className="mt-4"><Pipeline report={report} /></div>
       </details>
+      <Feedback key={report.run_id} report={report} />
     </section>
   );
 }

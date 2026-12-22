@@ -80,6 +80,22 @@ class MemoryRepository(MemoryIntegrationRepository):
 
     # Saved claim checks: one candidate per (owner, name), checks expire at expires_at.
 
+    def save_review_feedback(self, run_id, kind, feedback, owner_id=None):
+        with self.lock:
+            row = self.runs.get(run_id)
+            if not row or row["owner_id"] != owner_id or row["kind"] != kind:
+                return None
+            row["result"]["feedback"] = deepcopy(feedback)
+            return deepcopy(row["result"])
+
+    def list_review_feedback(self, kind, owner_id=None):
+        with self.lock:
+            self._purge_claim_checks(datetime.now(timezone.utc))
+            return [{"run_id": row["id"], "demo": bool(row["result"].get("demo")),
+                     "feedback": deepcopy(row["result"]["feedback"])}
+                    for row in self.runs.values() if row["owner_id"] == owner_id
+                    and row["kind"] == kind and row["result"].get("feedback")]
+
     def save_claim_check(self, check, candidate_name, owner_id):
         with self.lock:
             candidate = next((c for c in self.candidates.values() if c["owner_id"] == owner_id and c["name"] == candidate_name), None)
@@ -254,6 +270,23 @@ class PostgresRepository(PostgresIntegrationRepository):
                  check["interview_backed"], check["interview_total"], check["code_found"], check["code_total"],
                  check["demo"], check["expires_at"])).fetchone()
         return claim_check_record(self._execute(work), candidate_name)
+
+    def save_review_feedback(self, run_id, kind, feedback, owner_id=None):
+        row = self._execute(lambda conn: conn.execute(
+            "UPDATE analysis_runs SET result=jsonb_set(result, '{feedback}', %s::jsonb) "
+            "WHERE id=%s AND kind=%s AND owner_id IS NOT DISTINCT FROM %s RETURNING result",
+            (jsonb(feedback), run_id, kind, owner_id)).fetchone())
+        return row["result"] if row else None
+
+    def list_review_feedback(self, kind, owner_id=None):
+        def work(conn):
+            self._purge_claim_checks(conn, datetime.now(timezone.utc))
+            return conn.execute(
+                "SELECT id AS run_id, COALESCE((result->>'demo')::boolean, false) AS demo, "
+                "result->'feedback' AS feedback FROM analysis_runs "
+                "WHERE kind=%s AND owner_id IS NOT DISTINCT FROM %s "
+                "AND jsonb_typeof(result->'feedback')='object' ORDER BY created_at DESC", (kind, owner_id)).fetchall()
+        return self._execute(work)
 
     def _purge_claim_checks(self, conn, now):
         runs = [r["run_id"] for r in conn.execute("DELETE FROM claim_checks WHERE expires_at <= %s RETURNING run_id", (now,)).fetchall()]

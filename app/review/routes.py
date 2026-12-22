@@ -17,6 +17,7 @@ from .models import ReviewInput
 from .evidence import prepare
 from .providers import configuration, ModelAdapter, ReviewConfigurationError
 from .council import evaluate
+from .feedback import ReviewFeedback, feedback_summary
 from . import claims, code_evidence, demo
 
 
@@ -342,6 +343,19 @@ def build_router(repository, require_user):
         repository.delete_run(run_id, KIND, owner_id=owner)  # The report goes with it.
         cache.discard(lambda result: result.get("run_id") == run_id)
         return {"deleted": str(check_id)}
+
+    @routes.get("/feedback")
+    def feedback_export(owner=Depends(require_user)):
+        return feedback_summary(repository.list_review_feedback(KIND, owner_id=owner))
+
+    @routes.post("/{run_id}/feedback")
+    def save_feedback(run_id: str, payload: ReviewFeedback, owner=Depends(require_user)):
+        feedback = {**payload.model_dump(), "updated_at": datetime.now(timezone.utc).isoformat()}
+        updated = repository.save_review_feedback(run_id, KIND, feedback, owner_id=owner)
+        if updated is None:
+            raise HTTPException(404, "Review not found")
+        cache.replace(lambda result: result.get("run_id") == run_id, updated)
+        return feedback
 
     @routes.get("/{run_id}")
     def reopen(run_id: str, owner=Depends(require_user)):

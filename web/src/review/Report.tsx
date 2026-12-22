@@ -3,6 +3,8 @@ import { ChevronRight, Quote, Trash2, TriangleAlert, UserCheck } from "lucide-re
 import type { Finding, Report as ReportData, Source, Status } from "../types";
 import StatusPill, { STATUSES, statusText } from "./Status";
 import HowItWorked, { FollowUps } from "./HowItWorked";
+import Feedback from "./Feedback";
+import RunMetrics from "./RunMetrics";
 
 // Every model string is rendered as React text, so model output can never become HTML.
 
@@ -27,6 +29,7 @@ export default function Report({ report, onCorrect, onDelete }: Props) {
       </div>
       {report.demo && <Notice>Sample · scripted outputs</Notice>}
       {report.status !== "complete" && <Notice>Partial review</Notice>}
+      <RunMetrics report={report} />
 
       {report.final && (
         <>
@@ -41,6 +44,7 @@ export default function Report({ report, onCorrect, onDelete }: Props) {
       )}
       <FollowUps report={report} />
       <HowItWorked report={report} />
+      <Feedback key={report.run_id} report={report} />
 
       <Section title={`Reviewer assessments (${report.reviews.length})`}>
         {report.reviews.map(review => (

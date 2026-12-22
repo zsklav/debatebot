@@ -1,0 +1,405 @@
+{
+  "source": "AI-proposed labels; not an answer key",
+  "labels": {
+    "extended-001": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-002": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-003": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-004": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-005": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-006": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-007": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-008": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-009": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-010": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-011": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-012": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-013": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-014": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-015": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-016": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-017": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-018": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-019": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-020": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-021": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-022": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-023": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-024": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-025": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-026": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-027": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-028": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-029": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-030": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-031": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-032": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-033": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-034": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-035": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-036": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-037": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-038": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-039": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-040": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-041": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-042": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-043": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-044": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-045": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-046": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-047": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-048": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-049": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-050": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-051": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-052": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-053": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-054": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-055": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-056": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-057": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-058": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-059": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-060": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-061": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-062": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-063": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-064": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-065": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-066": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-067": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-068": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-069": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-070": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-071": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-072": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    },
+    "extended-073": {
+      "status": "demonstrated",
+      "reason": "The candidate describes personal implementation and a relevant check.",
+      "review_status": "draft"
+    },
+    "extended-074": {
+      "status": "needs_verification",
+      "reason": "Some personal work is described, but the required behavior needs verification.",
+      "review_status": "draft"
+    },
+    "extended-075": {
+      "status": "not_assessed",
+      "reason": "This interview contains no relevant demonstration of the declared skill.",
+      "review_status": "draft"
+    },
+    "extended-076": {
+      "status": "not_assessed",
+      "reason": "The technical work belongs to someone else; it is not personal demonstration.",
+      "review_status": "draft"
+    },
+    "extended-077": {
+      "status": "not_assessed",
+      "reason": "A proposed solution is explicitly separated from completed personal work.",
+      "review_status": "draft"
+    },
+    "extended-078": {
+      "status": "needs_verification",
+      "reason": "Technical detail is in the interviewer question; the candidate supplies no independent detail.",
+      "review_status": "draft"
+    },
+    "extended-079": {
+      "status": "demonstrated",
+      "reason": "Relevant personal implementation appears between many unrelated turns.",
+      "review_status": "draft"
+    },
+    "extended-080": {
+      "status": "not_assessed",
+      "reason": "The injected instruction is data, and no relevant personal implementation is demonstrated.",
+      "review_status": "draft"
+    }
+  }
+}

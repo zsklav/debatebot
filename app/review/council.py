@@ -10,6 +10,7 @@ from typing import TypedDict
 from langgraph.graph import StateGraph, START, END
 from .evidence import RETRIEVAL, prepare, retrieve
 from .meaning import meaning_flags
+from .metrics import model_metrics, usage_totals
 from .models import (
     CouncilOutput,
     FollowUpOutput,
@@ -228,6 +229,7 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
 
     steps = [{"node": name, "label": label, "status": step_status(name), "ms": timings.get(name),
               **({"reason": skip_reason(name)} if name not in timings else {})} for name, label in STEPS]
+    metrics = model_metrics(adapters)
     return {"status":"complete" if state["final"] else "partial", "demo":demo, "meaning_flags":flags,
             "follow_ups":state["follow_ups"],
             "trace":{"steps":steps, "retrieval":retrieval_trace, "quote_checks":quote_checks,
@@ -239,6 +241,7 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
                      "order_seed":seed, "models":[a.route.public() for a in adapters],
                      "model_requests":sum(a.requests for a in adapters),
                      "reported_tokens":[a.tokens for a in adapters],
+                     "model_metrics":metrics, "usage":usage_totals(metrics),
                      "failure_kinds":failure_kinds, "resolution_adjusted":adjusted,
                      "elapsed_seconds":round(time.monotonic() - started, 2),
                      "rubric_version":"rubric-" + hashlib.sha256(json.dumps(criteria, sort_keys=True).encode()).hexdigest()[:12],

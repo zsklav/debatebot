@@ -80,6 +80,13 @@ are engineering controls, not proof of correct or fair assessment.
 
 ## Current validation
 
+The evaluation suite includes 100 synthetic cases: 20 with existing human labels and
+80 new candidate cases awaiting independent human labels. The evaluation CLI reports
+single-reviewer and council metrics on the same completed labelled cases, along with
+completion rates, p50/p95 timing and provider-reported billing coverage. Result pages
+also accept voluntary user feedback, keeping sample and live responses separate.
+[Evaluation commands, labelling and user-study protocol](eval/README.md).
+
 The council has run live on three free OpenRouter models against synthetic
 interviews. The development evaluation (`python -m tools.review_eval`, design in
 [eval/README.md](eval/README.md)) uses 20 synthetic cases labelled separately by
