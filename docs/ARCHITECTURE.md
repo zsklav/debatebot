@@ -14,7 +14,9 @@ flowchart LR
   G --> Z[GitHub zip + exact text search]
   C --> A[Analysis]
   T[Interview transcript] --> A
-  A --> S[LangGraph run, streamed]
+  A --> Q[Owner-scoped job queue]
+  Q --> S[Leased worker + LangGraph]
+  S --> P[Checkpoints + reconnectable progress]
   S --> O[Report: Backed / Needs proof / Not discussed]
 ```
 
@@ -49,7 +51,9 @@ flowchart LR
 2. **retrieve** builds a fresh in-memory Qdrant collection per run. Each Candidate answer is
    embedded together with the question before it (local BGE-small, FastEmbed). For each claim,
    dense search and BM25 run separately and are merged with reciprocal rank fusion (k=60);
-   the top 3 answers are kept. Interviewer questions and the resume are added as context only.
+   the top 3 answers are kept. Weak matches can trigger one bounded focused search
+   and up to three additional answers, within the same overall context cap.
+   Interviewer questions and the resume are added as context only.
 3. **reviewers**: two models from different declared families assess the same evidence in
    parallel. Each output must pass `validate_findings`: every quote must appear word for word
    in a Candidate turn; quotes from the resume or the interviewer are rejected. A failed
@@ -60,8 +64,10 @@ flowchart LR
 5. **follow_up** runs only when a claim still needs proof. Each question must quote the
    candidate's exact words, or the questions are dropped and the report stays complete.
 
-Every step emits start and end events. `POST /api/reviews/claims/check/stream` sends them to the
-browser as NDJSON, one line per event, followed by the report.
+Every step emits start and end events. The claim UI submits `/claims/jobs`, reconnects
+to persisted SSE progress (with polling fallback), and retrieves the report by ID.
+The older `POST /api/reviews/claims/check/stream` remains available for NDJSON clients.
+See [durable jobs, cache identity and retry guarantees](ANALYSIS_JOBS.md).
 
 LangChain is used lightly: `Document` for search items and `RunnableLambda` around each model call.
 
@@ -81,7 +87,7 @@ only over https and only when the host resolves to a public address.
 | Auth | PBKDF2 password hashes, session tokens stored only as SHA-256 hashes, HttpOnly SameSite=Strict cookies, JSON-only writes, origin check |
 | Storage | PostgreSQL with ordered migrations, or explicitly volatile memory mode |
 | Reports | Saved per owner; human corrections are appended beside the AI finding; reports can be deleted (database and cache) |
-| Limits | 8 claims, 60,000 transcript characters, 2 MB resume, daily live-run cap, no automatic retries |
+| Limits | 8 claims, 60,000 transcript characters, 2 MB resume; 32 active jobs, 3 per owner; 2 workers per process; 3 attempts/job; no automatic provider retries |
 
 ## Interface
 

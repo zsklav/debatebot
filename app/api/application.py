@@ -39,18 +39,21 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
 
     google = GoogleOAuth(repository)
     imports = MeetImports(repository, google)
+    auth_router, require_user = build_auth(repository)
+    reviews = review_router(repository, require_user)
     access_logger = logging.getLogger("uvicorn.access")
     if not any(isinstance(item, CallbackLogFilter) for item in access_logger.filters):
         access_logger.addFilter(CallbackLogFilter())
 
     @asynccontextmanager
     async def lifespan(app):
-        worker = asyncio.create_task(imports.run()) if start_workers else None
+        workers = [asyncio.create_task(service.run()) for service in (imports, reviews.review_jobs)] if start_workers else []
         try:
             yield
         finally:
-            if worker:
+            for worker in workers:
                 worker.cancel()
+            for worker in workers:
                 with suppress(asyncio.CancelledError):
                     await worker
             if owns_client:
@@ -60,9 +63,9 @@ def create_app(*, repository=None, client=None, load_environment=True, start_wor
     app.state.repository = repository
     app.state.google_oauth = google
     app.state.meet_imports = imports
-    auth_router, require_user = build_auth(repository)
+    app.state.review_jobs = reviews.review_jobs
     app.include_router(auth_router)
-    app.include_router(review_router(repository, require_user))
+    app.include_router(reviews)
     app.include_router(notebook_router(repository, require_user, client))
     app.include_router(google_router(repository, require_user, google, imports))
 

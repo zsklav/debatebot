@@ -11,6 +11,7 @@ from langgraph.graph import StateGraph, START, END
 from .evidence import RETRIEVAL, prepare, retrieve
 from .meaning import meaning_flags
 from .metrics import model_metrics, usage_totals
+from .checkpoints import Checkpoints, CheckpointError, PIPELINE_VERSION
 from .models import (
     CouncilOutput,
     FollowUpOutput,
@@ -60,11 +61,14 @@ class State(TypedDict):
     history: list
 
 
-def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event=None):
+def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event=None,
+             checkpoint=None, on_checkpoint=None):
     """Run the review graph. on_event, if given, is called as each graph step starts and ends."""
     started = time.monotonic()
     order = [0, 1]
-    seed = seed if seed is not None else random.SystemRandom().randrange(2**32)
+    saved = Checkpoints(checkpoint, on_checkpoint)
+    seed = saved.data.get("seed", seed if seed is not None else random.SystemRandom().randrange(2**32))
+    saved.update(seed=seed)
     random.Random(seed).shuffle(order)
     criteria = [c.model_dump() for c in payload.criteria]
 
@@ -112,16 +116,31 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
             error = error.__cause__
         return " <- ".join(parts)
 
-    def read_output(adapter, schema, messages, sources):
-        output = schema.model_validate_json(adapter.invoke(messages))
-        validate_findings(output, payload.criteria, {source.id: source for source in sources})
-        return output
+    def model_output(index, schema, messages, validate):
+        role = ("reviewer_1", "reviewer_2", "judge", "follow_up")[index]
+        def invoke(messages):
+            try:
+                return adapters[index].invoke(messages)
+            finally:
+                saved.record_metric(model_metrics(adapters)[index])
+        return saved.output(role, adapters[index].route, schema, messages, invoke, validate)
+
+    def read_output(index, schema, messages, sources):
+        return model_output(index, schema, messages, lambda output: validate_findings(
+            output, payload.criteria, {source.id: source for source in sources}))
 
     def ingest(state):
         return {"sources":prepare(payload), "history":["ingest"]}
 
     def evidence(state):
-        selected = retrieve(payload, state["sources"], encoder, trace=retrieval_trace)
+        prior = saved.data.get("retrieval")
+        if prior:
+            by_id = {s.id: s for s in state["sources"]}
+            selected = [by_id[identifier] for identifier in prior["ids"]]
+            retrieval_trace.update(prior["trace"])
+        else:
+            selected = retrieve(payload, state["sources"], encoder, trace=retrieval_trace)
+            saved.update(retrieval={"ids": [s.id for s in selected], "trace": retrieval_trace})
         return {"selected":selected, "history":[*state["history"], "retrieve"]}
 
     def run_reviewers(state):
@@ -131,8 +150,10 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
                     {"role":"user", "content":json.dumps(context)}]
         def run(index):
             try:
-                output = read_output(adapters[index], ReviewerOutput, messages, state["selected"])
+                output = read_output(index, ReviewerOutput, messages, state["selected"])
                 return {"reviewer_id":f"Reviewer {index + 1}", **output.model_dump()}, None, output
+            except CheckpointError:
+                raise
             except Exception as error:
                 failure_kinds[f"reviewer_{index + 1}"] = failure_kind(error)
                 return None, f"reviewer_{index + 1}_request_or_validation_failed", error
@@ -158,11 +179,13 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
             "Schema:\n" + json.dumps(CouncilOutput.model_json_schema())},
             {"role":"user", "content":json.dumps(context)}]
         try:
-            output = read_output(adapters[2], CouncilOutput, messages, state["selected"])
+            output = read_output(2, CouncilOutput, messages, state["selected"])
             adjusted.extend(settle_resolution(output, state["reviews"]))
             validate_adjudication(output, state["reviews"])  # Safety net after the code-derived label.
             check("Judge", output)
             return {"final":output.model_dump(), "history":[*state["history"], "adjudicate", "validate_final"]}
+        except CheckpointError:
+            raise
         except Exception as error:
             failure_kinds["adjudicator"] = failure_kind(error)
             check("Judge", error=error)
@@ -181,11 +204,13 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
         messages = [{"role":"system", "content":POLICY + FOLLOW_UP_TASK + "Schema:\n" + json.dumps(FollowUpOutput.model_json_schema())},
                     {"role":"user", "content":json.dumps(context)}]
         try:
-            output = FollowUpOutput.model_validate_json(adapters[3].invoke(messages))
-            validate_followups(output, set(wanted), {s.id: s for s in state["selected"]})
+            output = model_output(3, FollowUpOutput, messages, lambda output: validate_followups(
+                output, set(wanted), {s.id: s for s in state["selected"]}))
             quote_checks.append({"who": "Follow-up writer", "passed": True, "quotes": len(output.questions),
                                  "detail": "every question quotes a candidate answer word for word"})
             return {"follow_ups":[q.model_dump() for q in output.questions], "history":[*state["history"], "follow_up"]}
+        except CheckpointError:
+            raise
         except Exception as error:
             # Follow-ups are optional: a failure leaves the assessment complete, with no questions.
             failure_kinds["follow_up"] = failure_kind(error)
@@ -229,9 +254,24 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
 
     steps = [{"node": name, "label": label, "status": step_status(name), "ms": timings.get(name),
               **({"reason": skip_reason(name)} if name not in timings else {})} for name, label in STEPS]
-    metrics = model_metrics(adapters)
+    saved.update(retryable_steps=list(failure_kinds))
+    metrics = saved.data.get("metrics", [])
+    metrics = metrics + [m for m in model_metrics(adapters) if m["role"] not in {r["role"] for r in metrics}]
+    usage = usage_totals(metrics)
+    uncertain = len(saved.data.get("uncertain_dispatches", []))
+    if uncertain:
+        usage.update(cost_complete=False, tokens_complete=False)
+    disagreements = []
+    for criterion in criteria:
+        votes = [{"reviewer_id": review["reviewer_id"], **finding}
+                 for review in state["reviews"] for finding in review["findings"]
+                 if finding["criterion_id"] == criterion["id"]]
+        final = next((f for f in (state["final"] or {}).get("findings", [])
+                      if f["criterion_id"] == criterion["id"]), None)
+        disagreements.append({"criterion_id": criterion["id"], "reviews": votes,
+                              "disagreed": len({v["status"] for v in votes}) > 1, "final": final})
     return {"status":"complete" if state["final"] else "partial", "demo":demo, "meaning_flags":flags,
-            "follow_ups":state["follow_ups"],
+            "follow_ups":state["follow_ups"], "disagreements":disagreements,
             "trace":{"steps":steps, "retrieval":retrieval_trace, "quote_checks":quote_checks,
                      "judge_adjustments":adjusted},
             "criteria":criteria, "sources":[s.model_dump() for s in state["sources"]],
@@ -239,9 +279,12 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
             "reviews":state["reviews"], "final":state["final"], "errors":state["errors"],
             "audit":{"node_history":state["history"], "retrieval":RETRIEVAL, "reviewer_order":[f"Reviewer {i+1}" for i in order],
                      "order_seed":seed, "models":[a.route.public() for a in adapters],
-                     "model_requests":sum(a.requests for a in adapters),
+                     "model_requests":sum(m["requests"] for m in metrics),
+                     "attempt_model_requests":sum(a.requests for a in adapters),
+                     "unconfirmed_dispatches":uncertain,
+                     "reused_steps":saved.reused, "pipeline_version":PIPELINE_VERSION,
                      "reported_tokens":[a.tokens for a in adapters],
-                     "model_metrics":metrics, "usage":usage_totals(metrics),
+                     "model_metrics":metrics, "usage":usage,
                      "failure_kinds":failure_kinds, "resolution_adjusted":adjusted,
                      "elapsed_seconds":round(time.monotonic() - started, 2),
                      "rubric_version":"rubric-" + hashlib.sha256(json.dumps(criteria, sort_keys=True).encode()).hexdigest()[:12],

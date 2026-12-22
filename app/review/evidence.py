@@ -56,6 +56,7 @@ PER_CRITERION = 3   # Answers kept per skill after fusion.
 CANDIDATES = 20     # Answers each ranker contributes before fusion.
 RRF_K = 60          # Standard reciprocal rank fusion constant.
 RETRIEVAL = f"hybrid: dense BGE + BM25, reciprocal rank fusion k={RRF_K}, top {PER_CRITERION} answers per criterion"
+RETRIEVAL_VERSION = "hybrid-v2-bounded-expansion"
 STOPWORDS = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "using", "is", "are", "was",
              "were", "it", "that", "this", "how", "what", "why", "explain", "interview", "evidence", "i", "we", "you"}
 
@@ -108,7 +109,7 @@ def _with_question(sources, index):
     return sources[index].text
 
 
-def retrieve(payload, sources, encoder=None, trace=None):
+def retrieve(payload, sources, encoder=None, trace=None, *, adaptive=True):
     """A new in-memory collection per invocation: no other account's vectors.
 
     If trace is a dict, it is filled with what each ranker found, so the report can
@@ -140,6 +141,7 @@ def retrieve(payload, sources, encoder=None, trace=None):
             by_id = {source.id:source for source in sources}
             texts = [d.page_content for d in documents]
             ids = [d.metadata["id"] for d in documents]
+            expansions = []
             for criterion in payload.criteria:
                 query = f"{criterion.label}: {criterion.description}"
                 # Hybrid search: meaning (dense vectors) finds paraphrases; words (BM25)
@@ -150,17 +152,49 @@ def retrieve(payload, sources, encoder=None, trace=None):
                 ranked = fuse([[hit.payload["id"] for hit in dense], [source_id for source_id, _ in words]])
                 for source_id in ranked[:PER_CRITERION]:
                     selected[source_id] = by_id[source_id]
+                # Lexical coverage and dense scores are retrieval heuristics,
+                # never calibrated confidence. Expand once before any LLM call.
+                terms = set(tokens(criterion.description))
+                kept_words = set(tokens(" ".join(by_id[s].text for s in ranked[:PER_CRITERION])))
+                coverage = len(terms & kept_words) / max(1, len(terms))
+                weak = len(ranked) > PER_CRITERION and (coverage < .35 or not words)
+                expanded = []
+                focused = " ".join(sorted(terms - STOPWORDS))[:400]
+                if adaptive and weak and focused:
+                    second_dense = client.query_points("review", query=encoder.query(focused),
+                        limit=min(len(documents), CANDIDATES), with_payload=True).points
+                    second_words = bm25_scores(focused, [by_id[s].text for s in ids], ids)[:CANDIDATES]
+                    reranked = fuse([[s for s, _ in second_words], [h.payload["id"] for h in second_dense], ranked])
+                    expanded = [s for s in reranked if s not in ranked[:PER_CRITERION]][:3]
+                    expansions.append((criterion.id, expanded))
                 if trace is not None:
                     trace.setdefault("criteria", []).append({
                         "criterion_id": criterion.id, "query": query,
                         "dense": [{"id": hit.payload["id"], "score": round(hit.score, 3)} for hit in dense[:5]],
                         "words": [{"id": source_id, "score": score} for source_id, score in words[:5]],
-                        "fused": ranked[:5], "kept": ranked[:PER_CRITERION]})
+                        "fused": ranked[:5], "kept": ranked[:PER_CRITERION],
+                        "expansion": {"attempted": bool(adaptive and weak and focused),
+                            "reason": "low lexical coverage" if weak else "initial evidence retained",
+                            "lexical_coverage": round(coverage, 3), "query": focused if expanded else None,
+                            "candidates": expanded, "added": []}})
             # A terse answer needs its question for interpretation. Questions
             # provide context but cannot themselves prove candidate competency.
             candidates = list(selected.values())
             # Prompt budget: 13 sources for up to 3 skills; claim checks with more criteria get up to 30.
             cap = 13 if len(payload.criteria) <= 3 else 30
+            # Keep every criterion's initial shortlist before spending spare
+            # slots on expansion; retain room for question/resume context.
+            for criterion_id, extra in expansions:
+                added = []
+                for source_id in extra:
+                    if source_id not in selected and len(selected) < cap - 2:
+                        selected[source_id] = by_id[source_id]
+                        added.append(source_id)
+                if trace is not None:
+                    row = next(r for r in trace["criteria"] if r["criterion_id"] == criterion_id)
+                    row["kept"].extend(added)
+                    row["expansion"]["added"] = added
+            candidates = list(selected.values())
             positions = {source.id:i for i, source in enumerate(sources)}
             for candidate in candidates:
                 for previous in reversed(sources[:positions[candidate.id]]):
@@ -175,7 +209,9 @@ def retrieve(payload, sources, encoder=None, trace=None):
             chosen = list(selected.values())[:cap]
             if trace is not None:
                 trace.update(indexed=len(documents), embedding_model=getattr(encoder, "model_name", type(encoder).__name__),
-                             added_context=[s.id for s in chosen if s.speaker != "Candidate"], method=RETRIEVAL)
+                             added_context=[s.id for s in chosen if s.speaker != "Candidate"], method=RETRIEVAL,
+                             version=RETRIEVAL_VERSION, adaptive=adaptive,
+                             note="Search heuristics are not confidence probabilities; expanded evidence can still be insufficient.")
             return chosen
         finally:
             client.close()
