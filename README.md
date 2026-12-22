@@ -73,6 +73,12 @@ Limits of the public demo:
   outputs. It makes zero external model requests.
 - **Private saved records**: cookie authentication and owner-scoped storage.
   PostgreSQL persists records; explicitly disclosed memory mode is volatile.
+- **Resumable claim analysis** at `/check`: background jobs, reconnectable progress,
+  recent analyses, selective failed-step retry and a versioned 10-minute result cache.
+  Successful model outputs are checkpointed after schema and exact-quote validation.
+  Weak retrieval can broaden its local search once without adding model requests.
+  Reports compare reviewer evidence; the account's quality dashboard separates live
+  measurements from scripted samples. [Queue guarantees and limits](docs/ANALYSIS_JOBS.md).
 
 The council is a post-interview evidence assistant. It does not conduct interviews,
 rank applicants or make hiring decisions. Multiple model families and exact quotes
@@ -98,8 +104,8 @@ outputs produce partial reports, never invented conclusions. See
 [the live test notes](docs/LIVE_REVIEW_TEST.md).
 
 Review family labels are configuration assertions, not verified independence.
-Human corrections, report deletion/retention controls and a held-out,
-independently labelled evaluation remain pending. Real Google Meet import has not
+Human corrections and report deletion/retention controls are implemented. A held-out,
+independently labelled evaluation remains pending. Real Google Meet import has not
 been tested with a Google account.
 
 ## Run locally

@@ -29,7 +29,8 @@ export interface Ranked { id: string; score: number }
 export interface Trace {
   steps: { node: string; label: string; status: "ok" | "failed" | "skipped"; ms?: number | null; reason?: string }[];
   retrieval: {
-    criteria?: { criterion_id: string; query: string; dense: Ranked[]; words: Ranked[]; fused: string[]; kept: string[] }[];
+    criteria?: { criterion_id: string; query: string; dense: Ranked[]; words: Ranked[]; fused: string[]; kept: string[];
+      expansion?: { attempted: boolean; reason: string; lexical_coverage: number; candidates: string[]; added: string[] } }[];
     added_context?: string[]; indexed?: number; embedding_model?: string; method?: string;
   };
   quote_checks: { who: string; passed: boolean; quotes: number; detail: string }[];

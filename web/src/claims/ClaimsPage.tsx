@@ -3,7 +3,9 @@ import {
   ArrowLeft, ArrowRight, Check, ChevronDown, Code as CodeIcon, ExternalLink, GitFork, CircleCheck, CircleDashed, CircleHelp, FileText, FlaskConical,
   Loader2, MessageCircleQuestion, Quote, RotateCcw, Trash2, Upload,
 } from "lucide-react";
-import { api, stream } from "../api";
+import { api } from "../api";
+import { activeJob, jobNodes, reviewerComparison, type AnalysisJob } from "./jobs";
+import QualityDashboard from "./QualityDashboard";
 import type { Finding, Report, ReviewSettings, Status } from "../types";
 import Pipeline from "../review/HowItWorked";
 import Feedback from "../review/Feedback";
@@ -25,7 +27,6 @@ const CODE_LOOK: Record<CodeMatch["status"], { text: string; className: string }
 // Graph nodes in app/review/council.py, in order, with the name shown while they run.
 const NODES: [string, string][] = [["ingest", "Reading the interview"], ["retrieve", "Searching for evidence"],
   ["reviewers", "Two reviewers assessing"], ["adjudicate", "Judge reconciling"], ["follow_up", "Writing follow-up questions"]];
-const PACE_MS = 450; // Fast steps still stay on screen long enough to read.
 
 type Step = "resume" | "parsing" | "claims" | "code" | "scanning" | "interview" | "analysis" | "results";
 type SavedCheck = {
@@ -40,8 +41,6 @@ type CodeResult = {
 };
 type Loaded = { name: string; text: string };
 type NodeState = "waiting" | "running" | "done" | "skipped";
-type Event = { type: "step"; step: string; state: "start" | "end"; ms?: number }
-  | { type: "result"; report: Report } | { type: "error"; detail: string };
 
 const stageName = (step: Step) => ({ resume: "Resume", parsing: "Resume", claims: "Claims", code: "Code", scanning: "Code",
   interview: "Interview", analysis: "Analysis", results: "Results" })[step];
@@ -79,35 +78,55 @@ export default function ClaimsPage() {
   const [retention, setRetention] = useState(30);
   const loadHistory = () => api<{ checks: SavedCheck[]; retention_days: number }>("/api/reviews/claims/history")
     .then(d => { setHistory(d.checks); setRetention(d.retention_days); }).catch(() => {});
-  const queue = useRef<Event[]>([]);
+  const [job, setJob] = useState<AnalysisJob | null>(null);
+  const [recentJobs, setRecentJobs] = useState<AnalysisJob[]>([]);
+  const [showQuality, setShowQuality] = useState(false);
+  const activeReport = useRef<string | undefined>(undefined);
+  const navigation = useRef(0);
   const stages = stagesFor(withCode);
 
   useEffect(() => {
     api<ReviewSettings>("/api/reviews/configuration").then(setSettings).catch(() => {});
     loadHistory();
+    api<{ jobs: AnalysisJob[] }>("/api/reviews/claims/jobs").then(d => setRecentJobs(d.jobs)).catch(() => {});
+    const savedJob = new URLSearchParams(window.location.search).get("job");
+    if (savedJob) { void openJob(savedJob); return; }
     const savedCheck = new URLSearchParams(window.location.search).get("check");
     if (savedCheck) { void openCheck(savedCheck); return; }
     const saved = new URLSearchParams(window.location.search).get("report");
-    if (saved) api<Report>(`/api/reviews/${encodeURIComponent(saved)}`).then(r => { setReport(r); setStep("results"); }).catch(e => setError(e.message));
+    if (saved) api<Report>(`/api/reviews/${encodeURIComponent(saved)}`).then(r => { activeReport.current = r.run_id; setReport(r); setStep("results"); }).catch(e => setError(e.message));
   }, []);
 
-  // Show stream events one at a time, at a readable pace.
+  // The job outlives this connection. SSE reconnects; polling covers proxies
+  // that buffer streams. URLs carry only an opaque, owner-scoped job ID.
   useEffect(() => {
-    if (step !== "analysis") return;
-    const timer = setInterval(() => {
-      const event = queue.current.shift();
-      if (!event) return;
-      if (event.type === "step") {
-        setNodes(n => ({ ...n, [event.step]: { state: event.state === "start" ? "running" : "done", ms: event.ms } }));
-      } else if (event.type === "error") {
-        setError(event.detail); setStep("interview");
-      } else {
-        setNodes(n => Object.fromEntries(NODES.map(([key]) => [key, n[key]?.state === "done" ? n[key] : { state: "skipped" }])));
-        setTimeout(() => { setReport(event.report); setStep("results"); void save(event.report); }, PACE_MS);
+    if (!job) return;
+    let closed = false;
+    const accept = (next: AnalysisJob) => {
+      if (closed) return;
+      setNodes(jobNodes(next));
+      setJob(previous => ({ ...next, cache_hit: previous?.cache_hit ?? next.cache_hit }));
+    };
+    if (!activeJob(job)) {
+      if (job.run_id && (job.status === "complete" || job.status === "partial")) {
+        api<Report>(`/api/reviews/${encodeURIComponent(job.run_id)}`).then(next => {
+          if (closed) return;
+          activeReport.current = next.run_id; setReport(next); setStep("results"); void save(next, job.metadata);
+        }).catch(e => { if (!closed) setError(e.message); });
       }
-    }, PACE_MS);
-    return () => clearInterval(timer);
-  }, [step]);
+      return () => { closed = true; };
+    }
+    const source = typeof EventSource === "undefined" ? null : new EventSource(`/api/reviews/claims/jobs/${job.id}/events`);
+    source?.addEventListener("progress", event => {
+      try { accept(JSON.parse((event as MessageEvent).data)); } catch { /* polling recovers */ }
+    });
+    source?.addEventListener("gone", () => { if (!closed) { source.close(); setError("This analysis expired or was deleted."); } });
+    const poll = () => api<AnalysisJob>(`/api/reviews/claims/jobs/${job.id}`).then(accept)
+      .catch(e => { if (!closed) setError(e.message); });
+    void poll();
+    const timer = setInterval(poll, 3000);
+    return () => { closed = true; clearInterval(timer); source?.close(); };
+  }, [job?.id, job?.status]);
 
   async function readResume(name: string, base64: string) {
     setError(""); setStep("parsing");
@@ -147,42 +166,78 @@ export default function ClaimsPage() {
     setStep("code");
   }
 
-  function analyse() {
-    setError(""); setNodes({}); queue.current = []; setStep("analysis");
-    const path = sample ? "/api/reviews/claims/demo/stream" : "/api/reviews/claims/check/stream";
-    const body = sample ? {} : { transcript: transcript!.text, resume: resume!.text, claims: picked, consent_to_external_processing: consent };
-    stream<Event>(path, body, event => queue.current.push(event))
-      .catch(e => queue.current.push({ type: "error", detail: (e as Error).message }));
+  async function analyse() {
+    const generation = ++navigation.current;
+    setError(""); setNodes({}); setStep("analysis");
+    const metadata = { candidate_name: candidate.trim() || (sample ? "Asha Rao (sample)" : "Unnamed candidate"), code };
+    const body = sample ? metadata : { ...metadata, transcript: transcript!.text, resume: resume!.text, claims: picked, consent_to_external_processing: consent };
+    try {
+      const next = await api<AnalysisJob>(sample ? "/api/reviews/claims/jobs/demo" : "/api/reviews/claims/jobs", "POST", body);
+      if (navigation.current !== generation) return;
+      setJob(next); window.history.replaceState(null, "", `/check?job=${next.id}`);
+    } catch (e) { setError((e as Error).message); setStep("interview"); }
+  }
+
+  async function openJob(id: string) {
+    const generation = ++navigation.current;
+    activeReport.current = undefined;
+    setError(""); setReport(null); setCheckId(null);
+    try {
+      const next = await api<AnalysisJob>(`/api/reviews/claims/jobs/${encodeURIComponent(id)}`);
+      if (navigation.current !== generation) return;
+      setCandidate(next.metadata.candidate_name); setCode(next.metadata.code as CodeResult | null); setSample(next.demo);
+      setJob(next); setNodes(jobNodes(next)); setStep("analysis");
+      window.history.replaceState(null, "", `/check?job=${next.id}`);
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  async function retryJob() {
+    if (!job) return;
+    setError("");
+    try {
+      const next = await api<AnalysisJob>(`/api/reviews/claims/jobs/${job.id}/retry`, "POST");
+      setReport(null); setJob(next); setNodes({}); setStep("analysis");
+    } catch (e) { setError((e as Error).message); }
   }
 
   function restart() {
+    navigation.current += 1; activeReport.current = undefined;
     setStep("resume"); setResume(null); setClaims([]); setPicked([]); setTranscript(null); setSample(false);
     setConsent(false); setReport(null); setError(""); setCode(null); setRepos([]); setNewRepo(""); setLinks([]); setWithCode(false);
     setCandidate(""); setCheckId(null); loadHistory();
+    setJob(null); setNodes({});
+    api<{ jobs: AnalysisJob[] }>("/api/reviews/claims/jobs").then(d => setRecentJobs(d.jobs)).catch(() => {});
     window.history.replaceState(null, "", "/check");
   }
 
   const remove = async () => {
     if (!report?.run_id || !window.confirm("Delete this check and its report?")) return;
     const path = checkId ? `/api/reviews/claims/history/${checkId}` : `/api/reviews/${encodeURIComponent(report.run_id)}`;
-    await api(path, "DELETE").catch(e => setError(e.message));
-    restart();
+    try { await api(path, "DELETE"); restart(); }
+    catch (e) { setError((e as Error).message); }
   };
 
   // Save every finished check under the candidate's name, with the code result if there was one.
-  async function save(next: Report) {
+  async function save(next: Report, metadata?: AnalysisJob["metadata"]) {
     if (!next.run_id) return;
     const saved = await api<{ id: string }>("/api/reviews/claims/save", "POST", {
-      run_id: next.run_id, candidate_name: candidate.trim() || (sample ? "Asha Rao (sample)" : "Unnamed candidate"), code,
+      run_id: next.run_id, candidate_name: metadata?.candidate_name ?? (candidate.trim() || (sample ? "Asha Rao (sample)" : "Unnamed candidate")),
+      code: metadata ? metadata.code : code,
     }).catch(() => null);
-    if (saved) setCheckId(saved.id);
+    if (saved && activeReport.current === next.run_id) setCheckId(saved.id);
   }
 
   async function openCheck(id: string) {
+    const generation = ++navigation.current;
+    activeReport.current = undefined;
+    setJob(null);
     setError("");
     try {
       const data = await api<{ check: SavedCheck & { code_result: CodeResult | null }; report: Report }>(`/api/reviews/claims/history/${id}`);
+      if (navigation.current !== generation) return;
+      activeReport.current = data.report.run_id;
       setReport(data.report); setCode(data.check.code_result); setCheckId(id); setCandidate(data.check.candidate); setStep("results");
+      window.history.replaceState(null, "", `/check?check=${encodeURIComponent(id)}`);
     } catch (e) { setError((e as Error).message); }
   }
 
@@ -197,6 +252,11 @@ export default function ClaimsPage() {
           <Screen title="Upload a resume">
             <Drop accept=".pdf,.txt,.md" hint="PDF or TXT" onFile={async f => readResume(f.name, await toBase64(f))} />
             <button className="btn-ghost mx-auto mt-5 flex" onClick={startSample}><FlaskConical size={15} /> Use sample files</button>
+            {recentJobs.length > 0 && <div className="mt-6"><p className="label">Recent analyses</p>
+              <ul className="divide-y divide-line rounded-md border border-line">{recentJobs.slice(0, 6).map(item => <li key={item.id}>
+                <button className="flex w-full justify-between gap-3 px-4 py-3 text-left text-sm hover:bg-raised/40" onClick={() => openJob(item.id)}>
+                  <span>{item.metadata.candidate_name}</span><span className="text-xs text-muted">{item.demo ? "Sample · " : ""}{item.status}</span>
+                </button></li>)}</ul></div>}
             {history.length > 0 && (
               <div className="mt-8">
                 <p className="label">Recent checks</p>
@@ -331,11 +391,26 @@ export default function ClaimsPage() {
         {step === "analysis" && (
           <Screen title="Analyzing">
             <Progress items={NODES.map(([key, label]) => [label, nodes[key]?.state ?? "waiting", nodes[key]?.ms])} />
+            <p className="mt-5 text-sm text-muted">{job?.message ?? "Submitting analysis…"}</p>
+            {job && <p className="mt-2 text-xs text-muted">Attempt {job.attempts}/3. You can close this tab and reopen the analysis from Recent analyses.</p>}
+            {job?.can_retry && <><p className="mt-3 text-xs text-muted">An interrupted provider call may have been processed. Retrying can repeat that call.</p>
+              <button className="btn-primary mt-4" onClick={retryJob}>Retry failed steps</button></>}
+            {job && activeJob(job) && <button className="btn-ghost mt-4" onClick={async () => {
+              try { setJob(await api<AnalysisJob>(`/api/reviews/claims/jobs/${job.id}/cancel`, "POST")); }
+              catch (e) { setError((e as Error).message); }
+            }}>Cancel analysis</button>}
+            {job && !activeJob(job) && <button className="btn-ghost mt-4 ml-3" onClick={restart}>New check</button>}
           </Screen>
         )}
 
         {step === "results" && report && <Results report={report} code={code} onDelete={remove} onRestart={restart}
+                                                  retry={job?.can_retry ? retryJob : undefined} cached={!!job?.cache_hit}
                                                   saved={checkId ? `${candidate.trim() || "Saved"} · kept ${retention} days` : ""} />}
+
+        <details className="mt-8 rounded-lg border border-line p-4" onToggle={e => setShowQuality(e.currentTarget.open)}>
+          <summary className="cursor-pointer text-sm text-muted">Quality dashboard</summary>
+          {showQuality && <div className="mt-4"><QualityDashboard /></div>}
+        </details>
 
         {error && <p role="alert" className="mt-5 text-center text-sm text-warn">{error}</p>}
       </div>
@@ -465,8 +540,9 @@ function CodeSummary({ code }: { code: CodeResult }) {
   );
 }
 
-function Results({ report, code, onDelete, onRestart, saved }: {
+function Results({ report, code, onDelete, onRestart, saved, retry, cached }: {
   report: Report; code: CodeResult | null; onDelete: () => void; onRestart: () => void; saved: string;
+  retry?: () => void; cached?: boolean;
 }) {
   const findings = report.final?.findings ?? [];
   const count = (s: Status) => findings.filter(f => f.status === s).length;
@@ -475,6 +551,8 @@ function Results({ report, code, onDelete, onRestart, saved }: {
     <section className="space-y-4">
       {saved && <p className="text-xs text-muted">{saved}</p>}
       <RunMetrics report={report} />
+      {cached && <p className="text-xs text-good">Reused a completed analysis · no new model calls</p>}
+      {Array.isArray(report.audit.reused_steps) && report.audit.reused_steps.length > 0 && <p className="text-xs text-muted">Validated steps reused: {report.audit.reused_steps.join(", ")}</p>}
       {report.criteria.length > 0 && (
         <div className={`grid gap-4 ${code ? "md:grid-cols-[2fr_1fr]" : ""}`}>
           <Coverage findings={findings} totalClaims={report.criteria.length} />
@@ -493,9 +571,15 @@ function Results({ report, code, onDelete, onRestart, saved }: {
         </span>
       </div>
       {report.status !== "complete" && <p className="text-sm text-warn">Partial result. {partialReason(report)}</p>}
+      {retry && <button className="btn-primary" onClick={retry}>Retry failed steps</button>}
       <div className="card divide-y divide-line">
         {findings.map(f => <Row key={f.criterion_id} finding={f} claim={claimText[f.criterion_id]} report={report}
                                 code={code?.claims.find(c => c.claim === claimText[f.criterion_id])} />)}
+        {!report.final && report.criteria.map(c => <div key={c.id} className="space-y-3 p-5">
+          <p className="text-sm font-medium">{c.description}</p>
+          <p className="text-xs text-warn">Combined assessment unavailable; individual reviews below are provisional.</p>
+          <ReviewerPanel report={report} criterionId={c.id} />
+        </div>)}
       </div>
       <details className="card group p-4">
         <summary className="flex cursor-pointer list-none items-center gap-2 text-sm text-muted">
@@ -577,6 +661,7 @@ function Row({ finding, claim, report, code }: { finding: Finding; claim: string
             <p key={e.source_id + e.quote} className="flex gap-2 text-sm"><Quote size={13} className="mt-1 shrink-0 text-accent" /> {e.quote}</p>
           ))}
           <p className="text-sm text-muted">{finding.explanation}</p>
+          <ReviewerPanel report={report} criterionId={finding.criterion_id} finding={finding} />
           {questions.map((q, i) => (
             <p key={i} className="flex gap-2 rounded-md bg-page px-3 py-2 text-sm">
               <MessageCircleQuestion size={15} className="mt-0.5 shrink-0 text-accent" /> {q.question}
@@ -586,4 +671,23 @@ function Row({ finding, claim, report, code }: { finding: Finding; claim: string
       )}
     </div>
   );
+}
+
+export function ReviewerPanel({ report, criterionId, finding }: { report: Report; criterionId: string; finding?: Finding }) {
+  const reviews = reviewerComparison(report, criterionId);
+  const disagreed = new Set(reviews.map(r => r.status)).size > 1;
+  return <div className="rounded-md border border-line p-3" aria-label="Reviewer comparison">
+    <p className="mb-3 text-xs font-medium">{disagreed ? "Reviewers disagreed" : "Reviewer assessments"}</p>
+    <div className="grid gap-4 md:grid-cols-3">
+      {reviews.map(review => <div key={review.reviewer} className="space-y-2 text-xs">
+        <p className="font-medium">{review.reviewer} · {LOOK[review.status].text}</p>
+        <p className="text-muted">{review.explanation}</p>
+        {review.evidence.map(e => <blockquote key={e.source_id + e.quote} className="border-l border-accent pl-2">“{e.quote}”</blockquote>)}
+      </div>)}
+      {!reviews.length && <p className="text-xs text-muted">No validated reviewer output yet.</p>}
+      {finding && <div className="space-y-2 text-xs"><p className="font-medium">Combined assessment · {LOOK[finding.status].text}</p>
+        <p className="text-muted">{finding.explanation}</p><p>{finding.resolution?.replaceAll("_", " ")}</p></div>}
+    </div>
+    <p className="mt-3 text-xs text-muted">Matching reviewers keep their agreed status. Agreement does not establish correctness or fairness.</p>
+  </div>;
 }

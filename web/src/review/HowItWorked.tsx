@@ -45,6 +45,7 @@ function Retrieval({ retrieval, sources, labels }: { retrieval: Trace["retrieval
       {retrieval.criteria.map(c => (
         <div key={c.criterion_id} className="rounded-md bg-page p-3">
           <p className="mb-2 text-xs font-medium">{labels[c.criterion_id] ?? c.criterion_id}</p>
+          {c.expansion?.attempted && <p className="mb-2 text-xs text-muted">Expanded search: {c.expansion.reason}; {c.expansion.added.length} additional answers kept within the context budget. This is a search heuristic, not a confidence score.</p>}
           <div className="grid gap-3 md:grid-cols-3">
             <Ranking title="Semantic" items={c.dense.map(r => ({ id: r.id, value: r.score.toFixed(2) }))} kept={c.kept} sources={sources} />
             <Ranking title="BM25" items={c.words.map(r => ({ id: r.id, value: r.score.toFixed(2) }))} kept={c.kept} sources={sources} />

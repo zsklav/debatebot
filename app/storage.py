@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from app.core.persistence import SessionConflict, StorageUnavailable, jsonb
 from app.integrations.persistence import MemoryIntegrationRepository, PostgresIntegrationRepository
+from app.review.job_storage import MemoryReviewJobs, PostgresReviewJobs
 
 
 def _iso(value):
@@ -46,11 +47,12 @@ def notebook_record(row, mode):
     return result
 
 
-class MemoryRepository(MemoryIntegrationRepository):
+class MemoryRepository(MemoryReviewJobs, MemoryIntegrationRepository):
     mode = "memory"
 
     def __init__(self):
         self.runs = {}
+        self.review_jobs = {}
         self.candidates, self.claim_checks = {}, {}
         self.users, self.tokens = {}, {}
         self.notebooks, self.notebook_edits = {}, {}
@@ -104,6 +106,10 @@ class MemoryRepository(MemoryIntegrationRepository):
 
     def save_claim_check(self, check, candidate_name, owner_id):
         with self.lock:
+            existing = next((r for r in self.claim_checks.values() if r["run_id"] == check["run_id"]
+                             and r["owner_id"] == owner_id and r["expires_at"] > datetime.now(timezone.utc)), None)
+            if existing:
+                return claim_check_record(existing, self.candidates[existing["candidate_id"]]["name"], self._claim_findings(existing))
             candidate = next((c for c in self.candidates.values() if c["owner_id"] == owner_id and c["name"] == candidate_name), None)
             if candidate is None:
                 candidate = {"id": str(uuid4()), "owner_id": owner_id, "name": candidate_name}
@@ -214,7 +220,7 @@ class MemoryRepository(MemoryIntegrationRepository):
             self.tokens.pop(token_hash, None)
 
 
-class PostgresRepository(PostgresIntegrationRepository):
+class PostgresRepository(PostgresReviewJobs, PostgresIntegrationRepository):
     mode = "postgresql"
 
     def __init__(self, dsn):
@@ -268,6 +274,14 @@ class PostgresRepository(PostgresIntegrationRepository):
 
     def save_claim_check(self, check, candidate_name, owner_id):
         def work(conn):
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"claim-save:{owner_id}:{check['run_id']}",))
+            existing = conn.execute("SELECT cc.*,c.name AS candidate_name,r.result->'final'->'findings' AS findings "
+                "FROM claim_checks cc JOIN candidates c ON c.id=cc.candidate_id "
+                "LEFT JOIN analysis_runs r ON r.id=cc.run_id AND r.owner_id=cc.owner_id "
+                "WHERE cc.run_id=%s AND cc.owner_id=%s AND cc.expires_at>now() ORDER BY cc.created_at LIMIT 1",
+                (check["run_id"], owner_id)).fetchone()
+            if existing:
+                return existing
             # Insert-or-reuse the candidate and add the check in one transaction.
             candidate = conn.execute(
                 "INSERT INTO candidates(id,owner_id,name) VALUES (%s,%s,%s) "
@@ -284,7 +298,7 @@ class PostgresRepository(PostgresIntegrationRepository):
         row = self._execute(work)
         record = self.get_run(check["run_id"], owner_id=owner_id)
         findings = ((record or {}).get("result", {}).get("final") or {}).get("findings", [])
-        return claim_check_record(row, candidate_name, findings)
+        return claim_check_record(row, row.get("candidate_name", candidate_name), findings)
 
     def save_review_feedback(self, run_id, kind, feedback, owner_id=None):
         row = self._execute(lambda conn: conn.execute(

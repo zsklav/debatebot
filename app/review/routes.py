@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from queue import Queue
+import asyncio
 from threading import Lock, Thread
 from typing import Literal
 from uuid import UUID, uuid4
@@ -18,6 +19,10 @@ from .evidence import prepare
 from .providers import configuration, ModelAdapter, ReviewConfigurationError
 from .council import evaluate
 from .feedback import ReviewFeedback, feedback_summary
+from .jobs import ReviewJobs, public_job, version
+from .job_storage import QueueFull
+from .quality import summarize
+from app.core.persistence import SessionConflict
 from . import claims, code_evidence, demo
 
 
@@ -79,6 +84,16 @@ class SaveCheck(BaseModel):
     run_id: str = Field(min_length=1, max_length=64)
     candidate_name: str = Field(min_length=1, max_length=80)
     code: CodeSaved | None = None
+
+
+class JobMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    candidate_name: str = Field(default="Unnamed candidate", min_length=1, max_length=80)
+    code: CodeSaved | None = None
+
+
+class ClaimJobRequest(ClaimRequest, JobMetadata):
+    pass
 
 
 def retention_days():
@@ -149,7 +164,7 @@ def build_router(repository, require_user):
         except ValueError as error:
             raise HTTPException(422, str(error))
 
-    def execute(payload, owner, scripted, script=demo.ScriptedAdapter, on_event=None):
+    def execute(payload, owner, scripted, script=demo.ScriptedAdapter, on_event=None, *, durable=None, on_checkpoint=None):
         if payload.notebook_id:
             notebook = repository.get_notebook(payload.notebook_id, owner_id=owner)
             if notebook is None:
@@ -180,20 +195,23 @@ def build_router(repository, require_user):
             adapters = ([script(role) for role in ("a", "b", "judge", "followup")] if scripted
                         else [ModelAdapter(s) for s in specs] + [ModelAdapter(specs[2])])
             try:
-                report = evaluate(payload, adapters, demo=scripted, on_event=on_event)
+                options = {"checkpoint": durable["checkpoint"], "on_checkpoint": on_checkpoint} if durable else {}
+                report = evaluate(payload, adapters, demo=scripted, on_event=on_event, **options)
             except (OSError, RuntimeError, ValueError, ImportError):
                 raise HTTPException(503, "Local review retrieval is unavailable. Install retrieval dependencies and cache the embedding model first.")
-            run_id = str(uuid4())
+            run_id = durable["id"] if durable else str(uuid4())
             report.update(run_id=run_id, storage=repository.mode)
             if payload.notebook_id:
                 report.update(notebook_id=payload.notebook_id, notebook_source_hash=notebook["document"]["source_hash"])
             # Only store the transcript/profile in the already owner-scoped run.
+            if durable:
+                return report  # Worker finalizes run + job atomically under its lease.
             repository.save_run(run_id, "post_interview_review", payload.transcript, report, owner_id=owner)
             if report["status"] == "partial":
                 raise PartialReview(report)  # Saved, but not cached as a successful assessment.
             return report
         try:
-            return cache.run(key, compute)
+            return compute() if durable else cache.run(key, compute)
         except PartialReview as partial:
             return partial.report
 
@@ -226,6 +244,115 @@ def build_router(repository, require_user):
         if not payload.consent_to_external_processing:
             raise HTTPException(400, "Confirm sending the transcript to the configured model services")
         return payload
+
+    def signature(scripted):
+        return version("claim-demo-v1" if scripted else [s.public() for s in configuration()])
+
+    def run_job(row, progress, checkpoint):
+        if row["version"] != signature(row["demo"]):
+            raise SessionConflict("Model or pipeline configuration changed. Start a new check to use the new configuration.")
+        payload = claims.ClaimReviewInput.model_validate(row["payload"])
+        return execute(payload, row["owner_id"], row["demo"], script=demo.ClaimScriptAdapter,
+                       on_event=progress, durable=row, on_checkpoint=checkpoint)
+
+    jobs = ReviewJobs(repository, run_job)
+    routes.review_jobs = jobs
+
+    def submit_job(payload, metadata, owner, scripted):
+        try:
+            prepare(payload)
+            snapshot = signature(scripted)
+        except ValueError as error:
+            raise HTTPException(503 if isinstance(error, ReviewConfigurationError) else 422, str(error))
+        try:
+            row, reused = jobs.create(owner, payload.model_dump(), metadata.model_dump(), scripted, snapshot,
+                                      retention_days() * 86400)
+        except QueueFull as error:
+            raise HTTPException(429, str(error))
+        return public_job(row, reused=reused)
+
+    @routes.post("/claims/jobs", status_code=202)
+    def submit_claim_job(body: ClaimJobRequest, owner=Depends(require_user)):
+        return submit_job(claim_input(body), JobMetadata(candidate_name=body.candidate_name, code=body.code), owner, False)
+
+    @routes.post("/claims/jobs/demo", status_code=202)
+    def submit_demo_job(body: JobMetadata, owner=Depends(require_user)):
+        return submit_job(demo.claim_payload(), body, owner, True)
+
+    @routes.get("/claims/jobs")
+    def recent_jobs(owner=Depends(require_user)):
+        return {"jobs": [public_job(row) for row in repository.list_review_jobs(owner, jobs.clock(), limit=20)],
+                "storage": repository.mode, "worker_running": jobs.running}
+
+    @routes.get("/claims/quality")
+    def quality(owner=Depends(require_user)):
+        rows = repository.list_review_jobs(owner, jobs.clock())
+        result = {}
+        for name, scripted in (("live", False), ("sample", True)):
+            group = [row for row in rows if row["demo"] == scripted]
+            reports = [record["result"] for row in group if row["run_id"]
+                       and (record := repository.get_run(row["run_id"], owner_id=owner))]
+            result[name] = summarize(group, reports)
+        return result
+
+    @routes.get("/claims/jobs/{job_id}")
+    def job_status(job_id: UUID, owner=Depends(require_user)):
+        row = jobs.owned(str(job_id), owner)
+        if not row:
+            raise HTTPException(404, "Analysis not found")
+        return public_job(row)
+
+    @routes.get("/claims/jobs/{job_id}/events")
+    async def job_events(job_id: UUID, owner=Depends(require_user)):
+        if not await asyncio.to_thread(jobs.owned, str(job_id), owner):
+            raise HTTPException(404, "Analysis not found")
+        async def events():
+            previous = None
+            # Short reconnectable streams avoid tying up an HTTP connection forever.
+            for _ in range(60):
+                row = await asyncio.to_thread(jobs.owned, str(job_id), owner)
+                if not row:
+                    yield 'event: gone\ndata: {}\n\n'
+                    return
+                data = public_job(row)
+                current = json.dumps(data)
+                if current != previous:
+                    yield f"event: progress\ndata: {current}\n\n"
+                    previous = current
+                else:
+                    yield ': heartbeat\n\n'
+                if row["status"] not in {"queued", "running"}:
+                    return
+                await asyncio.sleep(1)
+        return StreamingResponse(events(), media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+
+    @routes.post("/claims/jobs/{job_id}/retry", status_code=202)
+    def retry_job(job_id: UUID, owner=Depends(require_user)):
+        row = jobs.owned(str(job_id), owner)
+        if not row:
+            raise HTTPException(404, "Analysis not found")
+        if row["version"] != signature(row["demo"]):
+            raise HTTPException(409, "Model or pipeline configuration changed. Start a new check.")
+        try:
+            updated = repository.action_review_job(str(job_id), owner, "retry", jobs.clock())
+        except QueueFull as error:
+            raise HTTPException(429, str(error))
+        except SessionConflict as error:
+            raise HTTPException(409, str(error))
+        if not updated:
+            raise HTTPException(404, "Analysis not found")
+        return public_job(updated)
+
+    @routes.post("/claims/jobs/{job_id}/cancel")
+    def cancel_job(job_id: UUID, owner=Depends(require_user)):
+        try:
+            row = repository.action_review_job(str(job_id), owner, "cancel", jobs.clock())
+        except SessionConflict as error:
+            raise HTTPException(409, str(error))
+        if not row:
+            raise HTTPException(404, "Analysis not found")
+        return public_job(row)
 
     def stream(work):
         """NDJSON progress: one {"type":"step"} line per graph step as it happens, then the result.
@@ -341,6 +468,7 @@ def build_router(repository, require_user):
         if run_id is None:
             raise HTTPException(404, "Check not found")
         repository.delete_run(run_id, KIND, owner_id=owner)  # The report goes with it.
+        repository.delete_review_jobs_for_run(run_id, owner)
         cache.discard(lambda result: result.get("run_id") == run_id)
         return {"deleted": str(check_id)}
 
@@ -387,6 +515,7 @@ def build_router(repository, require_user):
     def delete(run_id: str, owner=Depends(require_user)):
         if not repository.delete_run(run_id, KIND, owner_id=owner):
             raise HTTPException(404, "Review not found")
+        repository.delete_review_jobs_for_run(run_id, owner)
         cache.discard(lambda result: result.get("run_id") == run_id)  # No copy survives in memory.
         return {"deleted": run_id}
 
