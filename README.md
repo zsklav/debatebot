@@ -77,8 +77,9 @@ Limits of the public demo:
   recent analyses, selective failed-step retry and a versioned 10-minute result cache.
   Successful model outputs are checkpointed after schema and exact-quote validation.
   Weak retrieval can broaden its local search once without adding model requests.
-  Reports compare reviewer evidence; the account's quality dashboard separates live
-  measurements from scripted samples. [Queue guarantees and limits](docs/ANALYSIS_JOBS.md).
+  Reports compare reviewer evidence; an owner-scoped quality API separates live
+  measurements from scripted samples without showing operational metrics in the
+  claim-check UI. [Queue guarantees and limits](docs/ANALYSIS_JOBS.md).
 
 The council is a post-interview evidence assistant. It does not conduct interviews,
 rank applicants or make hiring decisions. Multiple model families and exact quotes

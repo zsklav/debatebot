@@ -5,7 +5,6 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { activeJob, jobNodes, reviewerComparison, type AnalysisJob } from "./jobs";
-import QualityDashboard from "./QualityDashboard";
 import type { Finding, Report, ReviewSettings, Status } from "../types";
 import Pipeline from "../review/HowItWorked";
 import Feedback from "../review/Feedback";
@@ -80,7 +79,6 @@ export default function ClaimsPage() {
     .then(d => { setHistory(d.checks); setRetention(d.retention_days); }).catch(() => {});
   const [job, setJob] = useState<AnalysisJob | null>(null);
   const [recentJobs, setRecentJobs] = useState<AnalysisJob[]>([]);
-  const [showQuality, setShowQuality] = useState(false);
   const activeReport = useRef<string | undefined>(undefined);
   const navigation = useRef(0);
   const stages = stagesFor(withCode);
@@ -406,11 +404,6 @@ export default function ClaimsPage() {
         {step === "results" && report && <Results report={report} code={code} onDelete={remove} onRestart={restart}
                                                   retry={job?.can_retry ? retryJob : undefined} cached={!!job?.cache_hit}
                                                   saved={checkId ? `${candidate.trim() || "Saved"} · kept ${retention} days` : ""} />}
-
-        <details className="mt-8 rounded-lg border border-line p-4" onToggle={e => setShowQuality(e.currentTarget.open)}>
-          <summary className="cursor-pointer text-sm text-muted">Quality dashboard</summary>
-          {showQuality && <div className="mt-4"><QualityDashboard /></div>}
-        </details>
 
         {error && <p role="alert" className="mt-5 text-center text-sm text-warn">{error}</p>}
       </div>
