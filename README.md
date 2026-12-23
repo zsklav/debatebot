@@ -15,6 +15,12 @@ the interview and marked **Backed**, **Needs proof** or **Not discussed**, with 
 candidate's own words as proof and follow-up questions for claims that need proof.
 It runs on the same LangGraph review pipeline described below.
 
+Claims retain their **Experience / Project** section. Review and correct the section,
+project name and each project's repository before the optional code check. A project
+claim searches only its mapped repository; company experience, missing mappings and
+unavailable repositories are **Not checked**, not failed claims. The separate code
+score is **found / actually code-checked claims**. No database migration is needed.
+
 **After an interview, get an evidence report: for each skill, the candidate's exact
 words, checked by code.** Built with **FastAPI, LangGraph, LangChain, Qdrant and
 PostgreSQL**.

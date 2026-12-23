@@ -11,6 +11,7 @@ from uuid import uuid4
 from app.core.persistence import SessionConflict, StorageUnavailable, jsonb
 from app.integrations.persistence import MemoryIntegrationRepository, PostgresIntegrationRepository
 from app.review.job_storage import MemoryReviewJobs, PostgresReviewJobs
+from app.review.claim_context import code_counts
 
 
 def _iso(value):
@@ -27,7 +28,7 @@ def claim_check_summary(row, candidate_name, findings=None):
             "expires_at": _iso(row["expires_at"]), "run_id": row["run_id"], "demo": row["demo"],
             "interview": {"backed": backed, "total": assessed},
             "assessment": {"assessed": assessed, "total": len(row["claims"])},
-            "code": None if row["code_total"] is None else {"found": row["code_found"], "total": row["code_total"]}}
+            "code": code_counts(row.get("code"), row["claims"])}
 
 
 def claim_check_record(row, candidate_name, findings=None):

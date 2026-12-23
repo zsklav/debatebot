@@ -71,6 +71,8 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
     saved.update(seed=seed)
     random.Random(seed).shuffle(order)
     criteria = [c.model_dump() for c in payload.criteria]
+    claim_context = {"claim_contexts": [c.model_dump() for c in getattr(payload, "claim_contexts", [])],
+                     "projects": [p.model_dump() for p in getattr(payload, "projects", [])]}
 
     failure_kinds = {}
     adjusted = []  # Criteria whose resolution label was set by code, not by the judge.
@@ -145,6 +147,7 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
 
     def run_reviewers(state):
         context = {"job_description":payload.job_description, "criteria":criteria,
+                   **claim_context,
                    "sources":[s.model_dump() for s in state["selected"]]}
         messages = [{"role":"system", "content":POLICY + "\nSchema:\n" + json.dumps(ReviewerOutput.model_json_schema())},
                     {"role":"user", "content":json.dumps(context)}]
@@ -169,6 +172,7 @@ def evaluate(payload, adapters, *, encoder=None, seed=None, demo=False, on_event
     def adjudicate(state):
         anonymous = [state["reviews"][i] for i in order]
         context = {"criteria":criteria, "sources":[s.model_dump() for s in state["selected"]],
+                   **claim_context,
                    "reviews":anonymous}
         messages = [{"role":"system", "content":POLICY +
             "\nReconcile findings against original evidence. Reviewer identities do not convey quality. "

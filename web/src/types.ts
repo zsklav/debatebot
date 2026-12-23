@@ -1,4 +1,5 @@
 // Shapes returned by the FastAPI review routes (see app/review/council.py and routes.py).
+import type { Project, ResumeClaim } from "./claims/models";
 
 export type Status = "demonstrated" | "needs_verification" | "not_assessed";
 
@@ -38,6 +39,7 @@ export interface Trace {
 }
 
 export interface Report {
+  claim_contexts?: ResumeClaim[]; projects?: Project[];
   feedback?: ReviewFeedback;
   follow_ups?: FollowUp[] | null;
   trace?: Trace;

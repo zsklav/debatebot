@@ -510,7 +510,7 @@ class SavedChecksTests(unittest.TestCase):
         saved = self.client.post('/api/reviews/claims/save', json={'run_id': report['run_id'], 'candidate_name': 'Asha Rao', 'code': code}).json()
         self.assertEqual(saved['interview'], {'backed': 2, 'total': 3})
         self.assertEqual(saved['assessment'], {'assessed': 3, 'total': 4})
-        self.assertEqual(saved['code'], {'found': 2, 'total': 4})  # Only "in code" counts as found.
+        self.assertEqual(saved['code'], {'found': 2, 'total': 3})  # Experience is excluded; only searched project claims count.
         self.assertIn('Built a Redis caching layer', saved['claims'][0])
         listed = self.client.get('/api/reviews/claims/history').json()
         self.assertEqual([c['candidate'] for c in listed['checks']], ['Asha Rao'])

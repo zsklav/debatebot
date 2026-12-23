@@ -74,6 +74,14 @@ LangChain is used lightly: `Document` for search items and `RunnableLambda` arou
 ## Code check (`app/review/code_evidence.py`)
 
 One GitHub API call for repository metadata, then one zip download of the default branch.
+Section/project metadata is extracted by rules and can be corrected in the UI.
+Each project maps to one repository. Files are kept in separate per-repository maps;
+they are never pooled across projects for claim matching. Experience claims are not
+searched. Projects without a mapping, failed downloads and repositories without
+searchable files return `not_checked` with a reason. Only successful searches enter
+the code-score denominator; a searched claim with no match is `not_found` and does count.
+Visible URLs inside a project block may suggest a mapping. Unlocated PDF annotation
+links stay in the repository picker and are never assigned by list order.
 Small text files (source, config, docs; under 60 KB; at most 400) are searched for each
 claim's key terms. Source and config lines count as code; README and docs count as "docs only".
 A line needs at least half the claim's key terms to count as "in code". Demo links are opened
@@ -96,7 +104,12 @@ excluded from that denominator. Assessment coverage is shown separately as
 `(Backed + Needs proof) / all selected claims`. When none are assessed, the UI says
 `Not assessed` instead of showing a zero score or `0/0`. A partial report with no final
 findings has zero assessment coverage and no interview score. Code evidence keeps
-its separate `found / selected claims` count.
+its separate `found / actually checked claims` count, or `Not checked` when none
+were searched. Experience and project findings are displayed in separate groups.
+The context, chosen mapping and checked flags are saved in existing report/code JSONB
+and job payloads. History recomputes code counts from stored matches, including legacy
+statuses that predate the checked flag. Legacy reports without a mapping are labelled
+as such and remain readable; the system does not invent their historical scope.
 
 Saved-check summaries derive these counts from their original final report, so
 older records and recent-check history use the same calculation without a database

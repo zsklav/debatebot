@@ -11,6 +11,30 @@ from app.storage import MemoryRepository, PostgresRepository, SessionConflict
 
 
 class StorageContract:
+    def test_code_denominator_is_derived_from_checked_matches_after_reopen(self):
+        from datetime import datetime, timedelta, timezone
+        now=datetime.now(timezone.utc)
+        texts=['Built a company cache','Built a project cache','Wrote project tests','Created an unmapped project']
+        code={'scope_version':2,'claims':[
+            {'claim':texts[0],'status':'not_checked','checked':False,'section':'experience'},
+            {'claim':texts[1],'status':'in_code','checked':True},
+            {'claim':texts[2],'status':'not_found','checked':True},
+            {'claim':texts[3],'status':'not_checked','checked':False}]}
+        report={'final':{'findings':[]},'claim_contexts':[{'id':'claim_1','section':'experience'}],
+                'projects':[{'id':'project_1','name':'Synthetic project','repo':'https://github.com/example/alpha'}]}
+        self.repository.save_run(self.run_id,'post_interview_review','synthetic',report,owner_id='alice')
+        item={'id':str(uuid4()),'run_id':self.run_id,'resume_text':'synthetic','transcript':'synthetic',
+              'claims':texts,'code':code,'interview_backed':0,'interview_total':4,'code_found':99,'code_total':4,
+              'demo':True,'expires_at':now+timedelta(days=30)}
+        try:
+            saved=self.repository.save_claim_check(item,'Synthetic scoped '+str(uuid4()),'alice')
+            self.assertEqual(saved['code'],{'found':1,'total':2})
+            reopened=self.reopened()
+            self.assertEqual(reopened.get_claim_check(saved['id'],'alice',now)['code'],{'found':1,'total':2})
+            self.assertEqual(reopened.get_run(self.run_id,'alice')['result']['projects'],report['projects'])
+        finally:
+            self.repository.delete_claim_check(item['id'],'alice')
+
     def test_report_feedback_survives_reopen_and_replaces_previous_response(self):
         kind = 'post_interview_review'
         feedback = {'usefulness': 4, 'evidence_clarity': 5, 'would_use_again': True,

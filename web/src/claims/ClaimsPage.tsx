@@ -5,6 +5,9 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { activeJob, jobNodes, reviewerComparison, type AnalysisJob } from "./jobs";
+import ClaimSelection from "./ClaimSelection";
+import ProjectMapping from "./ProjectMapping";
+import { codeCounts, type CodeMatch, type CodeResult, type Project, type ResumeClaim } from "./models";
 import type { Finding, Report, ReviewSettings, Status } from "../types";
 import Pipeline from "../review/HowItWorked";
 import Feedback from "../review/Feedback";
@@ -22,6 +25,7 @@ const CODE_LOOK: Record<CodeMatch["status"], { text: string; className: string }
   partial: { text: "Partly in code", className: "text-warn" },
   readme_only: { text: "Docs only", className: "text-warn" },
   not_found: { text: "Not found", className: "text-off" },
+  not_checked: { text: "Not checked", className: "text-muted" },
 };
 // Graph nodes in app/review/council.py, in order, with the name shown while they run.
 const NODES: [string, string][] = [["ingest", "Reading the interview"], ["retrieve", "Searching for evidence"],
@@ -32,11 +36,6 @@ type SavedCheck = {
   id: string; candidate: string; created_at: string; demo: boolean;
   interview: { backed: number; total: number }; code: { found: number; total: number } | null;
   assessment: { assessed: number; total: number };
-};
-type CodeMatch = { claim: string; status: "in_code" | "partial" | "readme_only" | "not_found"; file?: string; line_number?: number; line?: string };
-type CodeResult = {
-  repos: { name: string; fork: boolean; language?: string | null; files_scanned: number }[];
-  claims: CodeMatch[]; links: { url: string; ok: boolean; detail: string }[]; demo: boolean;
 };
 type Loaded = { name: string; text: string };
 type NodeState = "waiting" | "running" | "done" | "skipped";
@@ -56,7 +55,8 @@ const textToBase64 = (text: string) => btoa(String.fromCharCode(...new TextEncod
 export default function ClaimsPage() {
   const [step, setStep] = useState<Step>("resume");
   const [resume, setResume] = useState<Loaded | null>(null);
-  const [claims, setClaims] = useState<string[]>([]);
+  const [claims, setClaims] = useState<ResumeClaim[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [picked, setPicked] = useState<string[]>([]);
   const [transcript, setTranscript] = useState<Loaded | null>(null);
   const [sample, setSample] = useState(false);
@@ -82,6 +82,8 @@ export default function ClaimsPage() {
   const activeReport = useRef<string | undefined>(undefined);
   const navigation = useRef(0);
   const stages = stagesFor(withCode);
+  const selectedClaims = picked.map(id => claims.find(c => c.id === id)).filter((c): c is ResumeClaim => !!c);
+  const selectedTexts = selectedClaims.map(c => c.text);
 
   useEffect(() => {
     api<ReviewSettings>("/api/reviews/configuration").then(setSettings).catch(() => {});
@@ -130,10 +132,12 @@ export default function ClaimsPage() {
     setError(""); setStep("parsing");
     try {
       const [data] = await Promise.all([
-        api<{ resume: string; claims: string[]; max_claims: number }>("/api/reviews/claims/extract", "POST", { filename: name, content_base64: base64 }),
+        api<{ resume: string; claims: string[]; claim_details?: ResumeClaim[]; projects?: Project[]; max_claims: number }>("/api/reviews/claims/extract", "POST", { filename: name, content_base64: base64 }),
         wait(1100)]);
       if (!data.claims.length) throw new Error("No claims found. Claims are resume lines that start with a verb, like “Built…”.");
-      setResume({ name, text: data.resume }); setClaims(data.claims); setPicked(data.claims.slice(0, data.max_claims));
+      const details = data.claim_details ?? data.claims.map((text, i) => ({ id: `claim_${i+1}`, text, section: 'other' as const, project_id: null }));
+      setResume({ name, text: data.resume }); setClaims(details); setPicked(details.slice(0, data.max_claims).map(c => c.id));
+      setProjects(data.projects ?? []);
       setMaxClaims(data.max_claims); setCode(null);
       const found = await api<{ repos: string[]; links: string[] }>("/api/reviews/claims/links", "POST", { resume: data.resume });
       setRepos(found.repos); setLinks(found.links);
@@ -154,10 +158,10 @@ export default function ClaimsPage() {
     setError(""); setStep("scanning");
     try {
       const [result] = await Promise.all([
-        sample ? api<CodeResult>("/api/reviews/claims/code/sample", "POST")
-               : api<CodeResult>("/api/reviews/claims/code", "POST", { repos, links, claims: picked }),
+        api<CodeResult>(sample ? "/api/reviews/claims/code/sample" : "/api/reviews/claims/code", "POST",
+          { repos, links, claims: selectedTexts, claim_contexts: selectedClaims, projects }),
         wait(1200)]);
-      setCode({ ...result, claims: result.claims.filter(c => picked.includes(c.claim)) });
+      setCode(result);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -167,8 +171,9 @@ export default function ClaimsPage() {
   async function analyse() {
     const generation = ++navigation.current;
     setError(""); setNodes({}); setStep("analysis");
-    const metadata = { candidate_name: candidate.trim() || (sample ? "Asha Rao (sample)" : "Unnamed candidate"), code };
-    const body = sample ? metadata : { ...metadata, transcript: transcript!.text, resume: resume!.text, claims: picked, consent_to_external_processing: consent };
+    const metadata = { candidate_name: candidate.trim() || (sample ? "Asha Rao (sample)" : "Unnamed candidate"),
+      code: withCode ? code : null, claim_contexts: selectedClaims, projects };
+    const body = sample ? metadata : { ...metadata, transcript: transcript!.text, resume: resume!.text, claims: selectedTexts, consent_to_external_processing: consent };
     try {
       const next = await api<AnalysisJob>(sample ? "/api/reviews/claims/jobs/demo" : "/api/reviews/claims/jobs", "POST", body);
       if (navigation.current !== generation) return;
@@ -184,6 +189,7 @@ export default function ClaimsPage() {
       const next = await api<AnalysisJob>(`/api/reviews/claims/jobs/${encodeURIComponent(id)}`);
       if (navigation.current !== generation) return;
       setCandidate(next.metadata.candidate_name); setCode(next.metadata.code as CodeResult | null); setSample(next.demo);
+      setWithCode(!!next.metadata.code);
       setJob(next); setNodes(jobNodes(next)); setStep("analysis");
       window.history.replaceState(null, "", `/check?job=${next.id}`);
     } catch (e) { setError((e as Error).message); }
@@ -200,7 +206,7 @@ export default function ClaimsPage() {
 
   function restart() {
     navigation.current += 1; activeReport.current = undefined;
-    setStep("resume"); setResume(null); setClaims([]); setPicked([]); setTranscript(null); setSample(false);
+    setStep("resume"); setResume(null); setClaims([]); setPicked([]); setProjects([]); setTranscript(null); setSample(false);
     setConsent(false); setReport(null); setError(""); setCode(null); setRepos([]); setNewRepo(""); setLinks([]); setWithCode(false);
     setCandidate(""); setCheckId(null); loadHistory();
     setJob(null); setNodes({});
@@ -235,6 +241,7 @@ export default function ClaimsPage() {
       if (navigation.current !== generation) return;
       activeReport.current = data.report.run_id;
       setReport(data.report); setCode(data.check.code_result); setCheckId(id); setCandidate(data.check.candidate); setStep("results");
+      setWithCode(!!data.check.code_result);
       window.history.replaceState(null, "", `/check?check=${encodeURIComponent(id)}`);
     } catch (e) { setError((e as Error).message); }
   }
@@ -270,7 +277,7 @@ export default function ClaimsPage() {
                           </span>
                           <span className="block text-muted">{h.assessment.assessed}/{h.assessment.total} assessed</span>
                         </span>
-                        <span className="w-20 text-right text-xs text-muted">{h.code ? `${h.code.found}/${h.code.total} code` : "—"}</span>
+                          <span className="w-20 text-right text-xs text-muted">{h.code ? h.code.total ? `${h.code.found}/${h.code.total} code` : "Code not checked" : "—"}</span>
                       </button>
                     </li>
                   ))}
@@ -288,22 +295,12 @@ export default function ClaimsPage() {
 
         {step === "claims" && (
           <Screen title={`${claims.length} claims found`} file={resume?.name}>
-            <div className="space-y-2">
-              {claims.map(claim => {
-                const on = picked.includes(claim);
-                return (
-                  <button key={claim} onClick={() => setPicked(p => on ? p.filter(c => c !== claim) : p.length < maxClaims ? [...p, claim] : p)}
-                          className={`flex w-full items-start gap-3 rounded-md border px-4 py-3 text-left text-sm ${on ? "border-accent/50 bg-accent/5" : "border-line text-muted"}`}>
-                    <span className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded border ${on ? "border-accent bg-accent text-page" : "border-line"}`}>
-                      {on && <Check size={11} strokeWidth={3} />}
-                    </span>
-                    {claim}
-                  </button>
-                );
-              })}
-            </div>
+            <ClaimSelection claims={claims} picked={picked} projects={projects} maxClaims={maxClaims}
+              onPick={ids => { setPicked(ids); setCode(null); }} onChange={next => { setClaims(next); setCode(null); }}
+              onProjects={next => { setProjects(next); setCode(null); }}
+              onAddProject={() => { setProjects(p => [...p, { id: `project_${p.length+1}`, name: `Project ${p.length+1}`, repo: null }]); setCode(null); }} />
             <p className="mt-3 text-xs text-muted">{picked.length} of {maxClaims} selected</p>
-            <button role="switch" aria-checked={withCode} onClick={() => setWithCode(on => !on)}
+            <button role="switch" aria-checked={withCode} onClick={() => { setWithCode(on => !on); setCode(null); }}
                     className="mt-6 flex w-full items-center gap-3 rounded-md border border-line px-4 py-3 text-left text-sm">
               <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${withCode ? "bg-accent" : "bg-raised"}`}>
                 <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-ink transition-all ${withCode ? "left-4.5" : "left-0.5"}`} />
@@ -320,12 +317,14 @@ export default function ClaimsPage() {
           <Screen title="Check the code">
             {!code ? (
               <>
+                <ProjectMapping projects={projects} claims={selectedClaims} repos={repos}
+                  onChange={next => { setProjects(next); setCode(null); }} />
                 <p className="label">Repositories {repos.length ? "found in the resume" : ""}</p>
                 <div className="flex flex-wrap gap-2">
                   {repos.map(url => (
                     <span key={url} className="flex items-center gap-2 rounded-full border border-line bg-raised px-3 py-1.5 text-sm">
                       <CodeIcon size={13} className="text-accent" /> {url.replace("https://github.com/", "")}
-                      {!sample && <button aria-label="Remove" onClick={() => setRepos(r => r.filter(x => x !== url))} className="text-muted hover:text-ink">×</button>}
+                      {!sample && <button aria-label="Remove" onClick={() => { setRepos(r => r.filter(x => x !== url)); setProjects(p => p.map(project => project.repo === url ? { ...project, repo: null } : project)); }} className="text-muted hover:text-ink">×</button>}
                     </span>
                   ))}
                   {!repos.length && <span className="text-sm text-muted">None found</span>}
@@ -344,14 +343,17 @@ export default function ClaimsPage() {
                 )}
                 {links.length > 0 && <p className="mt-4 text-xs text-muted">Links to open: {links.join(", ")}</p>}
               </>
-            ) : <CodeSummary code={code} />}
+            ) : <><CodeSummary code={code} />
+              <button className="btn-ghost mt-4" onClick={() => setCode(null)}>Change repository mapping</button>
+            </>}
             <div className="mt-8 flex items-center">
               <button onClick={() => setStep("claims")} className="flex items-center gap-1.5 text-sm text-muted hover:text-ink"><ArrowLeft size={15} /> Back</button>
               {!code ? (
                 <span className="ml-auto flex gap-2">
-                  <button className="btn-primary px-5" disabled={!repos.length && !links.length} onClick={scanCode}>
+                  <button className="btn-primary px-5" disabled={projects.some(p => selectedClaims.some(c => c.project_id === p.id) && !p.name.trim())} onClick={scanCode}>
                     <CodeIcon size={15} /> Check code
                   </button>
+                  <button className="btn-ghost" onClick={() => { setCode(null); setStep("interview"); }}>Skip code check</button>
                 </span>
               ) : <button className="btn-primary ml-auto px-5" onClick={() => setStep("interview")}>Continue <ArrowRight size={15} /></button>}
             </div>
@@ -517,8 +519,8 @@ function CodeSummary({ code }: { code: CodeResult }) {
       ))}
       <ul className="divide-y divide-line rounded-md border border-line">
         {code.claims.map(c => (
-          <li key={c.claim} title={c.line} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-            <span className="min-w-0 flex-1 truncate">{c.claim}</span>
+          <li key={c.claim_id ?? c.claim} title={c.line} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+            <span className="min-w-0 flex-1"><span className="block truncate">{c.claim}</span>{c.reason && <span className="text-xs text-muted">{c.reason}</span>}</span>
             {c.file && <span className="shrink-0 font-mono text-xs text-muted">{shortFile(c.file)}:{c.line_number}</span>}
             <span className={`w-28 shrink-0 text-right text-xs ${CODE_LOOK[c.status].className}`}>{CODE_LOOK[c.status].text}</span>
           </li>
@@ -531,6 +533,26 @@ function CodeSummary({ code }: { code: CodeResult }) {
       ))}
     </div>
   );
+}
+
+function claimLabel(report: Report, id: string) {
+  const context = report.claim_contexts?.find(c => c.id === id);
+  if (context?.section === 'experience') return 'Experience';
+  if (context?.section === 'project') return `Project · ${report.projects?.find(p => p.id === context.project_id)?.name ?? 'Unassigned project'}`;
+  return 'Other';
+}
+
+function findingGroups(report: Report, findings: Finding[]) {
+  if (!report.claim_contexts?.length) return [{ label: '', findings }];
+  const groups = new Map<string, { label: string; findings: Finding[]; order: number }>();
+  for (const finding of findings) {
+    const context = report.claim_contexts.find(c => c.id === finding.criterion_id);
+    const key = context?.section === 'project' ? `project:${context.project_id}` : context?.section ?? 'other';
+    if (!groups.has(key)) groups.set(key, { label: claimLabel(report, finding.criterion_id), findings: [],
+      order: context?.section === 'experience' ? 0 : context?.section === 'project' ? 1 : 2 });
+    groups.get(key)!.findings.push(finding);
+  }
+  return [...groups.values()].sort((a, b) => a.order - b.order);
 }
 
 function Results({ report, code, onDelete, onRestart, saved, retry, cached }: {
@@ -564,11 +586,17 @@ function Results({ report, code, onDelete, onRestart, saved, retry, cached }: {
         </span>
       </div>
       {report.status !== "complete" && <p className="text-sm text-warn">Partial result. {partialReason(report)}</p>}
+      {code && code.scope_version !== 2 && <p className="text-xs text-muted">Earlier code check: project-to-repository mapping was not recorded.</p>}
       {retry && <button className="btn-primary" onClick={retry}>Retry failed steps</button>}
       <div className="card divide-y divide-line">
-        {findings.map(f => <Row key={f.criterion_id} finding={f} claim={claimText[f.criterion_id]} report={report}
-                                code={code?.claims.find(c => c.claim === claimText[f.criterion_id])} />)}
+        {findingGroups(report, findings).map(group => <section key={group.label}>
+          {group.label && <h3 className="bg-raised/40 px-5 py-3 text-sm font-medium">{group.label}</h3>}
+          <div className="divide-y divide-line">{group.findings.map(f => <Row key={f.criterion_id} finding={f}
+            claim={claimText[f.criterion_id]} report={report}
+            code={code?.claims.find(c => c.claim_id ? c.claim_id === f.criterion_id : c.claim === claimText[f.criterion_id])} />)}</div>
+        </section>)}
         {!report.final && report.criteria.map(c => <div key={c.id} className="space-y-3 p-5">
+          {report.claim_contexts?.length ? <p className="text-xs text-muted">{claimLabel(report, c.id)}</p> : null}
           <p className="text-sm font-medium">{c.description}</p>
           <p className="text-xs text-warn">Combined assessment unavailable; individual reviews below are provisional.</p>
           <ReviewerPanel report={report} criterionId={c.id} />
@@ -616,14 +644,16 @@ export function Coverage({ findings, totalClaims }: { findings: Finding[]; total
 }
 
 // Code evidence is a separate number on purpose: a word found in code is weaker evidence than an interview answer.
-function CodeCoverage({ code, claims }: { code: CodeResult; claims: string[] }) {
-  const found = code.claims.filter(c => claims.includes(c.claim) && c.status === "in_code").length;
+export function CodeCoverage({ code, claims }: { code: CodeResult; claims: string[] }) {
+  const { found, total } = codeCounts(code, claims);
   return (
     <div className="card flex items-center gap-4 p-5">
       <CodeIcon size={22} className="text-accent" />
       <div>
-        <p className="text-3xl font-semibold tabular-nums">{found}<span className="text-lg text-muted">/{claims.length}</span></p>
-        <p className="text-xs text-muted">found in code</p>
+        {total ? <p className="text-3xl font-semibold tabular-nums">{found}<span className="text-lg text-muted">/{total}</span></p>
+          : <p className="text-xl font-semibold text-muted">Not checked</p>}
+        <p className="text-xs text-muted">{total ? "found among code-checked claims" : "No claims were code-checked"}</p>
+        {claims.length > total && <p className="mt-1 text-xs text-muted">{claims.length - total} claim{claims.length - total === 1 ? '' : 's'} excluded from code score</p>}
       </div>
     </div>
   );
@@ -654,6 +684,7 @@ function Row({ finding, claim, report, code }: { finding: Finding; claim: string
             <p key={e.source_id + e.quote} className="flex gap-2 text-sm"><Quote size={13} className="mt-1 shrink-0 text-accent" /> {e.quote}</p>
           ))}
           <p className="text-sm text-muted">{finding.explanation}</p>
+          {code?.reason && <p className="text-xs text-muted">{code.reason}</p>}
           <ReviewerPanel report={report} criterionId={finding.criterion_id} finding={finding} />
           {questions.map((q, i) => (
             <p key={i} className="flex gap-2 rounded-md bg-page px-3 py-2 text-sm">
