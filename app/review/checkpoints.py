@@ -6,7 +6,7 @@ import json
 from threading import RLock
 
 
-PIPELINE_VERSION = "claims-v3-adaptive-checkpoints"
+PIPELINE_VERSION = "claims-v4-project-context"
 
 
 class CheckpointError(RuntimeError):

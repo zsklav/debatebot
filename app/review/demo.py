@@ -57,10 +57,13 @@ def payload():
 CLAIM_RESUME = """Asha Rao - Backend Developer
 GitHub: https://github.com/asha-rao-sample/shop-api
 Live demo: https://shop-api-sample.example.com
-Experience
+Projects
+Shop API | https://github.com/asha-rao-sample/shop-api
 - Built a Redis caching layer for product lookups that cut page load time by 75%
 - Handled cache invalidation and concurrent writes for the product service
 - Wrote pytest suites with mocked payment APIs for the checkout service
+Experience
+Fictional shop internship
 - Led a team of 4 engineers to migrate the orders API to PostgreSQL
 Skills: Python, Redis, PostgreSQL, Docker"""
 
@@ -150,5 +153,7 @@ SAMPLE_LINKS = [{"url": "https://shop-api-sample.example.com", "ok": False, "det
 
 
 def claim_payload():
-    from .claims import claim_payload as build, extract_claims
-    return build(CLAIM_TRANSCRIPT, CLAIM_RESUME, extract_claims(CLAIM_RESUME)[:4])
+    from .claims import claim_payload as build, extract_context
+    parsed = extract_context(CLAIM_RESUME)
+    return build(CLAIM_TRANSCRIPT, CLAIM_RESUME, [c["text"] for c in parsed["claim_details"]],
+                 claim_contexts=parsed["claim_details"], projects=parsed["projects"])

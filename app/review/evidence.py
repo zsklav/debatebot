@@ -144,6 +144,10 @@ def retrieve(payload, sources, encoder=None, trace=None, *, adaptive=True):
             expansions = []
             for criterion in payload.criteria:
                 query = f"{criterion.label}: {criterion.description}"
+                context = next((c for c in getattr(payload, "claim_contexts", []) if c.id == criterion.id), None)
+                project = next((p for p in getattr(payload, "projects", []) if context and p.id == context.project_id), None)
+                if project:
+                    query = f"{project.name}: {query}"
                 # Hybrid search: meaning (dense vectors) finds paraphrases; words (BM25)
                 # find exact terms like "Redis" that embeddings can rank too low.
                 dense = client.query_points("review", query=encoder.query(query),

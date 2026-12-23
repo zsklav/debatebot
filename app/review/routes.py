@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.cache import AnalysisCache
 from .models import ReviewInput
+from .claims import MAX_CLAIMS
 from .evidence import prepare
 from .providers import configuration, ModelAdapter, ReviewConfigurationError
 from .council import evaluate
@@ -22,6 +23,8 @@ from .feedback import ReviewFeedback, feedback_summary
 from .jobs import ReviewJobs, public_job, version
 from .job_storage import QueueFull
 from .quality import summarize
+from .claim_context import ResumeClaim, Project, code_counts, saved_code
+from .scoped_code import check_projects
 from app.core.persistence import SessionConflict
 from . import claims, code_evidence, demo
 
@@ -48,6 +51,8 @@ class ClaimRequest(BaseModel):
     resume: str = Field(default="", max_length=4000)
     claims: list[str] = Field(min_length=1, max_length=claims.MAX_CLAIMS)
     consent_to_external_processing: bool = False
+    claim_contexts: list[ResumeClaim] = Field(default_factory=list, max_length=MAX_CLAIMS)
+    projects: list[Project] = Field(default_factory=list, max_length=16)
 
 
 class ResumeText(BaseModel):
@@ -60,23 +65,36 @@ class CodeRequest(BaseModel):
     repos: list[str] = Field(default_factory=list, max_length=3)
     links: list[str] = Field(default_factory=list, max_length=3)
     claims: list[str] = Field(min_length=1, max_length=claims.MAX_CLAIMS)
+    claim_contexts: list[ResumeClaim] = Field(default_factory=list, max_length=MAX_CLAIMS)
+    projects: list[Project] = Field(default_factory=list, max_length=16)
 
 
 class CodeMatch(BaseModel):
     model_config = ConfigDict(extra="ignore")
     claim: str = Field(max_length=300)
-    status: Literal["in_code", "partial", "readme_only", "not_found"]
+    status: Literal["in_code", "partial", "readme_only", "not_found", "not_checked"]
+    claim_id: str | None = Field(default=None, max_length=40)
+    checked: bool | None = None
+    section: Literal["experience", "project", "other"] | None = None
+    project_id: str | None = Field(default=None, max_length=40)
+    repo: str | None = Field(default=None, max_length=250)
+    reason: str | None = Field(default=None, max_length=200)
     file: str | None = Field(default=None, max_length=300)
     line_number: int | None = None
     line: str | None = Field(default=None, max_length=200)
 
 
+class SampleCodeRequest(CodeRequest):
+    claims: list[str] = Field(default_factory=list, max_length=MAX_CLAIMS)
+
+
 class CodeSaved(BaseModel):
     model_config = ConfigDict(extra="ignore")
     repos: list[dict] = Field(default_factory=list, max_length=3)
-    claims: list[CodeMatch] = Field(default_factory=list, max_length=claims.MAX_CLAIMS)
+    claims: list[CodeMatch] = Field(default_factory=list, max_length=MAX_CLAIMS)
     links: list[dict] = Field(default_factory=list, max_length=3)
     demo: bool = False
+    scope_version: int | None = None
 
 
 class SaveCheck(BaseModel):
@@ -90,6 +108,8 @@ class JobMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     candidate_name: str = Field(default="Unnamed candidate", min_length=1, max_length=80)
     code: CodeSaved | None = None
+    claim_contexts: list[ResumeClaim] = Field(default_factory=list, max_length=MAX_CLAIMS)
+    projects: list[Project] = Field(default_factory=list, max_length=16)
 
 
 class ClaimJobRequest(ClaimRequest, JobMetadata):
@@ -201,6 +221,9 @@ def build_router(repository, require_user):
                 raise HTTPException(503, "Local review retrieval is unavailable. Install retrieval dependencies and cache the embedding model first.")
             run_id = durable["id"] if durable else str(uuid4())
             report.update(run_id=run_id, storage=repository.mode)
+            if getattr(payload, "claim_contexts", None):
+                report.update(claim_contexts=[c.model_dump() for c in payload.claim_contexts],
+                              projects=[p.model_dump() for p in payload.projects])
             if payload.notebook_id:
                 report.update(notebook_id=payload.notebook_id, notebook_source_hash=notebook["document"]["source_hash"])
             # Only store the transcript/profile in the already owner-scoped run.
@@ -232,11 +255,13 @@ def build_router(repository, require_user):
             text = claims.resume_text(body.filename, body.content_base64)
         except ValueError as error:
             raise HTTPException(422, str(error))
-        return {"resume": text, "claims": claims.extract_claims(text), "max_claims": claims.MAX_CLAIMS}
+        return {"resume": text, "claims": claims.extract_claims(text), "max_claims": claims.MAX_CLAIMS,
+                **claims.extract_context(text)}
 
     def claim_input(body):
         try:
             payload = claims.claim_payload(body.transcript, body.resume, body.claims,
+                                           claim_contexts=body.claim_contexts, projects=body.projects,
                                            consent_to_external_processing=body.consent_to_external_processing,
                                            evidence_confirmed=True)
         except ValueError as error:
@@ -273,11 +298,20 @@ def build_router(repository, require_user):
 
     @routes.post("/claims/jobs", status_code=202)
     def submit_claim_job(body: ClaimJobRequest, owner=Depends(require_user)):
-        return submit_job(claim_input(body), JobMetadata(candidate_name=body.candidate_name, code=body.code), owner, False)
+        return submit_job(claim_input(body), JobMetadata(candidate_name=body.candidate_name, code=body.code,
+            claim_contexts=body.claim_contexts, projects=body.projects), owner, False)
 
     @routes.post("/claims/jobs/demo", status_code=202)
     def submit_demo_job(body: JobMetadata, owner=Depends(require_user)):
-        return submit_job(demo.claim_payload(), body, owner, True)
+        payload = demo.claim_payload()
+        if body.claim_contexts:
+            original = {
+                c["id"]: c["text"] for c in claims.extract_context(demo.CLAIM_RESUME)["claim_details"]}
+            if any(original.get(c.id) != c.text for c in body.claim_contexts):
+                raise HTTPException(422, "Sample claims must come from the sample resume")
+            payload = claims.claim_payload(demo.CLAIM_TRANSCRIPT, demo.CLAIM_RESUME,
+                [c.text for c in body.claim_contexts], claim_contexts=body.claim_contexts, projects=body.projects)
+        return submit_job(payload, body, owner, True)
 
     @routes.get("/claims/jobs")
     def recent_jobs(owner=Depends(require_user)):
@@ -407,26 +441,32 @@ def build_router(repository, require_user):
     def claim_code(body: CodeRequest, owner=Depends(require_user)):
         """Search public GitHub repositories for each claim's key terms, and check demo links open. No model call."""
         try:
-            names = list(dict.fromkeys(code_evidence.repo_name(url) for url in body.repos))
+            result = check_projects(body.claims, body.claim_contexts, body.projects)
         except ValueError as error:
             raise HTTPException(422, str(error))
-        repos, files = [], {}
-        for name in names:
-            try:
-                meta, found = code_evidence.fetch_repo(name)
-            except ValueError as error:
-                raise HTTPException(502, str(error))
-            repos.append(meta)
-            files.update({f"{name}/{path}": text for path, text in found.items()})
-        return {"repos": repos, "claims": code_evidence.match_claims(body.claims, files),
-                "links": [code_evidence.check_link(url) for url in body.links], "demo": False}
+        return {**result, "links": [code_evidence.check_link(url) for url in body.links]}
 
     @routes.post("/claims/code/sample")
-    def claim_code_sample(owner=Depends(require_user)):
-        files = {f"{demo.SAMPLE_REPO['name']}/{path}": text for path, text in demo.SAMPLE_FILES.items()}
-        return {"repos": [{**demo.SAMPLE_REPO, "files_scanned": len(files)}],
-                "claims": code_evidence.match_claims(claims.extract_claims(demo.CLAIM_RESUME), files),
-                "links": demo.SAMPLE_LINKS, "demo": True}
+    def claim_code_sample(body: SampleCodeRequest | None = None, owner=Depends(require_user)):
+        parsed = claims.extract_context(demo.CLAIM_RESUME)
+        contexts = [ResumeClaim.model_validate(c) for c in parsed["claim_details"]]
+        projects = [Project.model_validate(p) for p in parsed["projects"]]
+        if body and body.claim_contexts:
+            originals = {c.id: c.text for c in contexts}
+            if any(originals.get(c.id) != c.text for c in body.claim_contexts):
+                raise HTTPException(422, "Sample claims must come from the sample resume")
+            contexts, projects = body.claim_contexts, body.projects
+            if body.claims and body.claims != [c.text for c in contexts]:
+                raise HTTPException(422, "Claim context must match the selected sample claims")
+        def sample_repo(name):
+            if name.casefold() != demo.SAMPLE_REPO["name"].casefold():
+                raise ValueError("Only the synthetic sample repository is available in sample mode")
+            return {**demo.SAMPLE_REPO, "files_scanned": len(demo.SAMPLE_FILES)}, demo.SAMPLE_FILES
+        try:
+            result = check_projects([c.text for c in contexts], contexts, projects, fetch=sample_repo)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+        return {**result, "links": demo.SAMPLE_LINKS, "demo": True}
 
     # Saved claim checks: one record per check, grouped by candidate, deleted after the retention period.
 
@@ -438,15 +478,15 @@ def build_router(repository, require_user):
         report = record["result"]
         claim_texts = [c["description"] for c in report["criteria"]]
         findings = (report.get("final") or {}).get("findings", [])
-        code = body.code.model_dump() if body.code else None
-        matches = [m for m in (code or {}).get("claims", []) if m["claim"] in claim_texts]
+        code = saved_code(body.code.model_dump() if body.code else None, report)
+        score = code_counts(code, claim_texts)
         now = datetime.now(timezone.utc)
         check = {"id": str(uuid4()), "run_id": body.run_id, "transcript": record["input_text"],
                  "resume_text": "\n".join(s["text"] for s in report["sources"] if s["kind"] == "resume"),
                  "claims": claim_texts, "code": code, "demo": bool(report.get("demo")),
                  "interview_backed": sum(f["status"] == "demonstrated" for f in findings), "interview_total": len(claim_texts),
-                 "code_found": sum(m["status"] == "in_code" for m in matches) if code else None,
-                 "code_total": len(claim_texts) if code else None,
+                 "code_found": score["found"] if score is not None else None,
+                 "code_total": score["total"] if score is not None else None,
                  "expires_at": now + timedelta(days=retention_days())}
         return repository.save_claim_check(check, body.candidate_name, owner)
 

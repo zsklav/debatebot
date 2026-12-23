@@ -49,6 +49,12 @@ its job/checkpoints/cache eligibility. Saving/reopening the same run does not cr
 duplicate history entries. Bump the pipeline/retrieval version when changing model
 request parameters, embedding artifacts or retrieval semantics.
 
+Claim section/project metadata and project repository mappings are part of the review
+payload and cache identity. Report JSON stores them alongside the original claim
+wording. A changed section, selection or mapping invalidates the browser's previous
+code result. Saving filters excluded claims and stale repository mappings; reopening
+a job/report preserves the confirmed context. No new database columns are required.
+
 After three attempts the job cannot be retried. Starting a new check is an explicit
 new job, still subject to queue admission and the daily attempt limit.
 

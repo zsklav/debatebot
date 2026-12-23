@@ -62,6 +62,17 @@ describe("Durable claim analysis", () => {
     expect(vi.mocked(api).mock.calls.filter(([path]) => path.endsWith("/retry"))).toHaveLength(1);
   });
 
+  it("restores the Code stage when reopening a job with saved code evidence", async () => {
+    window.history.replaceState(null, "", "/check?job=synthetic-job");
+    const current = job("complete");
+    current.metadata.code = { repos: [], claims: [], links: [], demo: true, scope_version: 2 };
+    responses({ current });
+    render(<ClaimsPage />);
+    await screen.findByText("Built a caching service for a product team.");
+    expect(screen.getByText('Code', { exact: true })).toBeTruthy();
+    expect(screen.getByText('No claims were code-checked')).toBeTruthy();
+  });
+
   it("shows each reviewer's evidence and the combined result separately", () => {
     const { container } = render(<ReviewerPanel report={report} criterionId="claim_1" finding={report.final!.findings[0]} />);
     expect(container.textContent).toContain("Reviewers disagreed");
