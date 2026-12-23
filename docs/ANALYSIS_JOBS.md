@@ -87,14 +87,16 @@ Reports show both reviewer explanations/quotes and the final combined assessment
 Partial reports expose the available reviewer output as provisional, without
 inventing a final label. Agreement is not a correctness/fairness guarantee.
 
-The quality dashboard covers the latest 100 unexpired jobs per owner, separately
+The quality API covers the latest 100 unexpired jobs per owner, separately
 for live and sample jobs: completion/failure state, complete-result cache hits,
 p50/p95 processing latency for the latest recorded graph attempt, per-model request latency/API
 failures, stage timings and recorded cumulative provider usage across retries.
 Missing billing/token data stays incomplete. Unknown in-flight dispatches also mark
 usage incomplete. Human corrections are selected feedback, not benchmark accuracy.
 Older legacy runs are not retroactively counted as background jobs. No external
-models are called by opening the dashboard or running the scripted sample.
+models are called by reading the quality API or running the scripted sample.
+Operational measurements are kept out of the user-facing claim-check UI; the
+owner-scoped API remains available for engineering review and project explanations.
 
 ## Verification
 
